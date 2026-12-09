@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Concerns;
 
-use Closure;
 use Hypervel\Database\Eloquent\Model;
-use Hypervel\Permission\Traits\HasRoles;
 use Hypervel\Support\Arr;
 use Hypervel\Support\Facades\Date;
 use Hypervel\Support\Facades\DB;
@@ -17,7 +15,6 @@ use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Support\Config;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Support\Workspaces;
-use Ipsocode\Acl\Tenant;
 use Ipsocode\Acl\Workspace;
 
 /**
@@ -27,8 +24,6 @@ use Ipsocode\Acl\Workspace;
  */
 trait IsTeam
 {
-    use HasRoles;
-
     /**
      * Keep the cached chains and dependents right as teams are added, moved and deleted, mark a
      * moved team's memberships and those below it changed, and release a deleted team's members.
@@ -97,16 +92,6 @@ trait IsTeam
     }
 
     /**
-     * Get the guards the team's roles may belong to.
-     *
-     * @return list<string>
-     */
-    public function guardName(): array
-    {
-        return Config::guards();
-    }
-
-    /**
      * Get the team whose roles this team also holds.
      */
     public function inheritedTeam(): ?Team
@@ -134,10 +119,7 @@ trait IsTeam
      */
     public function ownRoleNames(): array
     {
-        /** @var list<string> $names */
-        $names = $this->asOwnTeam(fn () => $this->getRoleNames()->values()->all());
-
-        return $names;
+        return app(AccessSync::class)->ownRolesOf($this);
     }
 
     /**
@@ -154,34 +136,13 @@ trait IsTeam
     }
 
     /**
-     * Replace the team's own roles, stored under the team's own id.
+     * Replace the team's own roles.
      *
      * @param list<string> $names
      */
     public function syncTeamRoles(array $names): void
     {
-        $this->asOwnTeam(fn () => $this->syncRoles($names));
-    }
-
-    /**
-     * Run the callback as the team itself, in its tenant and the home workspace, where its own roles are kept.
-     *
-     * @template TReturn
-     *
-     * @param Closure(): TReturn $callback
-     * @return TReturn
-     */
-    protected function asOwnTeam(Closure $callback): mixed
-    {
-        $previous = getPermissionsTeamId();
-
-        setPermissionsTeamId($this->getKey());
-
-        try {
-            return Tenant::run($this->tenant(), fn () => Workspace::run(Workspace::HOME, $callback));
-        } finally {
-            setPermissionsTeamId($previous);
-        }
+        app(AccessSync::class)->syncRoles($this, $names);
     }
 
     /**

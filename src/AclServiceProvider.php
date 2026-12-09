@@ -6,20 +6,15 @@ namespace Ipsocode\Acl;
 
 use Hypervel\Console\Events\ArtisanStarting;
 use Hypervel\Console\Events\BeforeHandle;
-use Hypervel\Permission\Events\RoleAttachedEvent;
-use Hypervel\Permission\Events\RoleDetachedEvent;
 use Hypervel\Permission\PermissionRegistrar;
-use Hypervel\Support\Facades\DB;
 use Hypervel\Support\Facades\Event;
 use Hypervel\Support\Facades\File;
 use Hypervel\Support\Facades\Route;
 use Hypervel\Support\ServiceProvider;
 use InvalidArgumentException;
-use Ipsocode\Acl\Access\AccessSync;
 use Ipsocode\Acl\Console\MakeAclSeederCommand;
 use Ipsocode\Acl\Console\SetupCommand;
 use Ipsocode\Acl\Console\StatusCommand;
-use Ipsocode\Acl\Contracts\Team;
 use Ipsocode\Acl\Contracts\WorkspaceResolver;
 use Ipsocode\Acl\Events\OrgRoleAdding;
 use Ipsocode\Acl\Http\Middleware\ResolveAcl;
@@ -65,6 +60,7 @@ class AclServiceProvider extends ServiceProvider
                 __DIR__ . '/../database/migrations/2026_10_29_000002_create_acl_teams_table.php' => database_path('migrations/2026_10_29_000002_create_acl_teams_table.php'),
                 __DIR__ . '/../database/migrations/2026_10_29_000003_create_acl_organizations_table.php' => database_path('migrations/2026_10_29_000003_create_acl_organizations_table.php'),
                 __DIR__ . '/../database/migrations/2026_10_29_000004_create_acl_workspaces_table.php' => database_path('migrations/2026_10_29_000004_create_acl_workspaces_table.php'),
+                __DIR__ . '/../database/migrations/2026_10_29_000005_create_acl_team_role_table.php' => database_path('migrations/2026_10_29_000005_create_acl_team_role_table.php'),
             ], 'acl-migrations');
 
             $this->publishes([__DIR__ . '/../dist' => public_path('vendor/acl')], 'acl-assets');
@@ -78,6 +74,7 @@ class AclServiceProvider extends ServiceProvider
         // With no team model of its own, the application uses the package's, whose table this creates.
         if (Teams::usesPackageModel()) {
             $this->loadMigrationsFrom(__DIR__ . '/../database/migrations/2026_10_29_000002_create_acl_teams_table.php');
+            $this->loadMigrationsFrom(__DIR__ . '/../database/migrations/2026_10_29_000005_create_acl_team_role_table.php');
         }
 
         if (Workspaces::enabled() && Workspaces::usesPackageModel()) {
@@ -206,18 +203,6 @@ class AclServiceProvider extends ServiceProvider
         Event::listen(OrgRoleAdding::class, static function (OrgRoleAdding $event) use ($app): void {
             $app->make(EnsureOrgRolesAreUnrelated::class)->handle($event);
         });
-
-        // A role change on a team marks its memberships and those of the teams that inherit it;
-        // their members are rebuilt on their next request. The events may fire inside a transaction.
-        foreach ([RoleAttachedEvent::class, RoleDetachedEvent::class] as $event) {
-            Event::listen($event, static function (RoleAttachedEvent|RoleDetachedEvent $event) use ($app): void {
-                $team = $event->model;
-
-                if ($team instanceof Team) {
-                    DB::afterCommit(static fn () => $app->make(AccessSync::class)->markChanged($team));
-                }
-            });
-        }
     }
 
     /**

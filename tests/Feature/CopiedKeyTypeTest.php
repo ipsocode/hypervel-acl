@@ -64,10 +64,11 @@ class CopiedKeyTypeTest extends TestCase
             'permission.models.role' => $role,
         ]);
 
+        Schema::dropIfExists(Teams::TEAM_ROLE_TABLE);
         Schema::dropIfExists(Teams::ORGANIZATIONS_TABLE);
         Schema::dropIfExists((new AclTeam)->getTable());
 
-        foreach (['000002_create_acl_teams_table', '000003_create_acl_organizations_table'] as $migration) {
+        foreach (['000002_create_acl_teams_table', '000003_create_acl_organizations_table', '000005_create_acl_team_role_table'] as $migration) {
             /** @var Migration $instance */
             $instance = require dirname(__DIR__, 2) . "/database/migrations/2026_10_29_{$migration}.php";
             $instance->up();

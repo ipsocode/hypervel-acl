@@ -8,6 +8,7 @@ use Closure;
 use Hypervel\Contracts\Cache\Repository as CacheRepository;
 use Hypervel\Database\Eloquent\Model;
 use Hypervel\Database\Query\Builder as QueryBuilder;
+use Hypervel\Permission\Exceptions\RoleDoesNotExist;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Permission\Support\Config;
 use Hypervel\Support\Facades\Date;
@@ -141,26 +142,20 @@ class AccessSync
     public function markChangedMany(iterable $teams): void
     {
         $keys = [];
-        $morphClass = null;
 
         foreach ($teams as $team) {
-            $morphClass = $team->getMorphClass();
-
             foreach ([$team->getKey(), ...$this->dependents($team)] as $key) {
                 $keys[(string) $key] = $key;
             }
         }
 
-        if ($morphClass === null) {
+        if ($keys === []) {
             return;
         }
 
         $keys = array_values($keys);
 
-        // The teams' own rows, which hold each team's roles, stay.
-        $rows = DB::table(Config::modelHasRolesTable())
-            ->whereIn(Config::teamForeignKey(), $keys)
-            ->where('model_type', '!=', $morphClass);
+        $rows = DB::table(Config::modelHasRolesTable())->whereIn(Config::teamForeignKey(), $keys);
 
         $partitions = $this->partitions(clone $rows);
 
@@ -312,15 +307,79 @@ class AccessSync
      */
     public function rolesFor(Team $team): array
     {
-        $pivot = $this->registrar->pivotRole;
+        return $this->namesHeldBy($this->chainOf($team), $team);
+    }
 
-        // Each team's own roles are held by the team model itself, under its own id.
-        $held = DB::table(Config::modelHasRolesTable())
-            ->where('model_type', $team->getMorphClass())
-            ->whereIn(Config::morphKey(), $this->chainOf($team))
-            ->whereColumn(Config::teamForeignKey(), Config::morphKey())
-            ->when(Workspaces::enabled(), fn ($query) => $query->where(Workspaces::column(), Workspace::HOME))
-            ->select($pivot);
+    /**
+     * Get the role names a team holds itself, without those it inherits.
+     *
+     * @param Model&Team $team
+     * @return list<string>
+     */
+    public function ownRolesOf(Team $team): array
+    {
+        return $this->namesHeldBy([$team->getKey()], $team);
+    }
+
+    /**
+     * Replace the roles a team holds, and mark the team and those that inherit it changed once the change commits.
+     *
+     * The names are those of roles of the configured guards that are global or the team's own.
+     *
+     * @param Model&Team $team
+     * @param list<string> $names
+     * @throws RoleDoesNotExist when a name is no such role
+     */
+    public function syncRoles(Team $team, array $names): void
+    {
+        $guards = AclConfig::guards();
+        $column = $this->registrar->teamsKey;
+        $roleClass = $this->registrar->getRoleClass();
+
+        /** @var array<string, int|string> $keys */
+        $keys = Tenant::run($team->tenant(), fn () => Workspace::run(Workspace::HOME, fn () => $roleClass::query()
+            ->whereIn('name', $names)
+            ->whereIn('guard_name', $guards)
+            ->where(fn ($query) => $query->whereNull($column)->orWhere($column, $team->getKey()))
+            ->get()
+            ->mapWithKeys(fn (Model $role): array => [$role->getAttribute('name') => $role->getKey()])
+            ->all()));
+
+        foreach ($names as $name) {
+            if (! isset($keys[$name])) {
+                throw RoleDoesNotExist::named($name, implode(', ', $guards));
+            }
+        }
+
+        $pivot = $this->registrar->pivotRole;
+        $keys = array_values($keys);
+
+        DB::transaction(function () use ($team, $pivot, $keys): void {
+            $held = DB::table(Teams::TEAM_ROLE_TABLE)->where(Teams::teamPivotKey(), $team->getKey());
+
+            (clone $held)->whereNotIn($pivot, $keys)->delete();
+
+            DB::table(Teams::TEAM_ROLE_TABLE)->insertOrIgnore(array_map(
+                fn (int|string $key): array => [Teams::teamPivotKey() => $team->getKey(), $pivot => $key],
+                $keys,
+            ));
+        });
+
+        DB::afterCommit(fn () => $this->markChanged($team));
+    }
+
+    /**
+     * Get the names of the roles the given teams hold that the team may hold: global ones and its own.
+     *
+     * @param list<int|string> $keys
+     * @param Model&Team $team
+     * @return list<string>
+     */
+    protected function namesHeldBy(array $keys, Team $team): array
+    {
+        $held = DB::table(Teams::TEAM_ROLE_TABLE)
+            ->whereIn(Teams::teamPivotKey(), $keys)
+            ->select($this->registrar->pivotRole);
 
         /** @var list<string> $names */
         $names = DB::table(Config::rolesTable())->whereIn('id', $held)->distinct()->pluck('name')->all();

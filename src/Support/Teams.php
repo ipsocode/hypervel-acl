@@ -15,6 +15,8 @@ class Teams
 {
     public const ORGANIZATIONS_TABLE = 'acl_organizations';
 
+    public const TEAM_ROLE_TABLE = 'acl_team_role';
+
     /**
      * The name of the team each tenant has for the roles everyone in it holds.
      */
