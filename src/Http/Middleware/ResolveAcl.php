@@ -81,6 +81,7 @@ class ResolveAcl
             } else {
                 abort_unless($memberships->count() === 1, 403, 'The user is not in exactly one team.');
 
+                /** @var stdClass $membership */
                 $membership = $memberships->first();
                 $workspace = Workspace::id();
             }

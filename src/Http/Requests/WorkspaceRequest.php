@@ -56,7 +56,7 @@ class WorkspaceRequest extends FormRequest
         $taken = Workspaces::query()->withoutGlobalScope(Teams::TENANT_SCOPE)
             ->where('name', $name)
             ->where($parent, $beneath)
-            ->when($column !== null, fn ($query) => $query->where($column, $moved === null ? Tenant::id() : $moved->getAttribute($column)))
+            ->when($column, fn ($query, string $tenant) => $query->where($tenant, $moved === null ? Tenant::id() : $moved->getAttribute($tenant)))
             ->when($current !== null, fn ($query) => $query->whereKeyNot($current))
             ->exists();
 

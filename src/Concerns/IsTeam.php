@@ -199,8 +199,11 @@ trait IsTeam
         $tenant = Teams::tenantColumn();
 
         DB::transaction(function () use ($user, $workspace, $workspaces, $tenant): void {
+            /** @var string $keyName */
+            $keyName = $user->getKeyName();
+
             // Two concurrent adds for one user would each pass the check below: the user's row serializes them.
-            $user->newQuery()->whereKey($user->getKey())->lockForUpdate()->value($user->getKeyName());
+            $user->newQuery()->whereKey($user->getKey())->lockForUpdate()->value($keyName);
 
             $members = DB::table(Teams::ORGANIZATIONS_TABLE);
 
@@ -210,7 +213,7 @@ trait IsTeam
                 // The team's own tenant decides, whichever tenant the caller is acting in.
                 ->where(Teams::userPivotKey(), $user->getKey())
                 ->where(Teams::teamPivotKey(), '!=', $this->getKey())
-                ->when($tenant !== null, fn ($query) => $query->where($tenant, $this->tenant()))
+                ->when($tenant, fn ($query, string $column) => $query->where($column, $this->tenant()))
                 ->exists()) {
                 throw new UserAlreadyInTeam('A user can be in only one team of a tenant.');
             }
