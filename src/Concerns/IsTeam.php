@@ -166,10 +166,10 @@ trait IsTeam
      * @throws UserAlreadyInTeam when the user is in another team of the tenant, or, with workspaces on,
      *                           holds an org role in a workspace that references the given one
      */
-    public function addUser(Model $user, int|string $workspace = Workspace::HOME): void
+    public function addUser(Model $user, int|string|null $workspace = null): void
     {
         $workspaces = Workspaces::enabled();
-        $workspace = $workspaces ? $workspace : Workspace::HOME;
+        $workspace = $workspaces ? ($workspace ?? Workspaces::topKey()) : Workspace::HOME;
 
         DB::transaction(function () use ($user, $workspace, $workspaces): void {
             /** @var string $keyName */

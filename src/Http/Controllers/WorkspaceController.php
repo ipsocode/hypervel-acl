@@ -27,7 +27,7 @@ class WorkspaceController extends Controller
         $query = $this->workspaces();
 
         if ($request->string('under')->isNotEmpty()) {
-            Workspaces::whereBeneath($query, $request->string('under')->toString());
+            Workspaces::whereBeneath($query, $request->string('under')->toString(), '_under');
         }
 
         if ($request->query('kind') !== null) {
@@ -65,6 +65,7 @@ class WorkspaceController extends Controller
         /** @var AclWorkspace $workspace */
         $workspace = $this->workspaces()->findOrFail($aclWorkspace);
 
+        abort_if($workspace->isRoot(), 422, 'The root workspace cannot be deleted.');
         abort_if($workspace->children()->exists(), 409, 'The workspace has workspaces beneath it.');
 
         $workspace->delete();

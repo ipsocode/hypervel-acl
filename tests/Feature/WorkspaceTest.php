@@ -129,7 +129,7 @@ class WorkspaceTest extends WorkspaceTestCase
         $this->assertSame($this->south->id, $south);
 
         Workspace::set('');
-        $this->assertSame(Workspace::HOME, Workspace::id());
+        $this->assertSame($this->corporate->id, Workspace::id());
     }
 
     public function testTheSeederCreatesTheRolesOnceWhateverTheNumberOfWorkspaces(): void
@@ -187,10 +187,10 @@ class WorkspaceTest extends WorkspaceTestCase
         $reach = $this->app->make(Reach::class);
 
         $this->assertEqualsCanonicalizing([$this->north->id, $this->branchA->id, $this->branchB->id], $reach->beneath($this->north->id));
-        $this->assertCount(6, $reach->beneath(Workspace::HOME));
+        $this->assertCount(5, $reach->beneath($this->corporate->id));
         $this->assertTrue($reach->covers($this->north->id, $this->branchA->id));
         $this->assertTrue($reach->covers($this->north->id, $this->north->id));
-        $this->assertTrue($reach->covers(Workspace::HOME, $this->south->id));
+        $this->assertTrue($reach->covers($this->corporate->id, $this->south->id));
         $this->assertFalse($reach->covers($this->north->id, $this->south->id));
         $this->assertFalse($reach->covers($this->branchA->id, $this->north->id));
     }
@@ -263,14 +263,14 @@ class WorkspaceTest extends WorkspaceTestCase
         $this->assertEquals($this->north->id, Workspace::id());
     }
 
-    public function testAHomeOrgRoleCoversEveryWorkspaceAndIsTheDefault(): void
+    public function testARootOrgRoleCoversEveryWorkspaceAndIsTheDefault(): void
     {
         $ops = AclTeam::create(['name' => 'Ops']);
         $user = User::factory()->create();
         $ops->addUser($user);
 
         $this->requestIn($user, null);
-        $this->assertEquals(Workspace::HOME, Workspace::id());
+        $this->assertEquals($this->corporate->id, Workspace::id());
 
         $this->requestIn($user, $this->branchB->id);
         $this->assertEquals($this->branchB->id, Workspace::id());
@@ -289,9 +289,9 @@ class WorkspaceTest extends WorkspaceTestCase
         $this->requestIn($user, $this->branchA->id);
         $this->assertEquals($this->north->id, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
 
-        // Neither org role covers the home workspace.
+        // Neither org role covers the root.
         $this->expectExceptionMessage('No org role of the user covers the workspace.');
-        $this->requestIn($user, Workspace::HOME);
+        $this->requestIn($user, $this->corporate->id);
     }
 
     public function testTheSelectedWorkspaceIsKeptInTheSession(): void

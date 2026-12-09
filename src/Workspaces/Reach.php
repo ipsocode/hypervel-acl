@@ -33,7 +33,7 @@ class Reach
      */
     public function ancestorsOf(int|string $workspace): array
     {
-        if ((string) $workspace === (string) Workspace::HOME || Workspaces::model() === null) {
+        if (Workspaces::model() === null) {
             return [$workspace];
         }
 
@@ -54,7 +54,7 @@ class Reach
      */
     public function exists(int|string $workspace): bool
     {
-        if ((string) $workspace === (string) Workspace::HOME || Workspaces::model() === null) {
+        if (Workspaces::model() === null) {
             return true;
         }
 
@@ -74,19 +74,15 @@ class Reach
      */
     public function covers(int|string $held, int|string $workspace): bool
     {
-        if ((string) $held === (string) Workspace::HOME) {
-            return true;
-        }
-
         if (Workspaces::model() === null) {
-            return (string) $held === (string) $workspace;
+            return (string) $held === (string) Workspace::HOME || (string) $held === (string) $workspace;
         }
 
         return Workspaces::scoped()->whereAncestorOrSelf($workspace)->whereKey($held)->exists();
     }
 
     /**
-     * Get the keys of a workspace and of the ones beneath it, the home workspace covering the whole tree.
+     * Get the keys of a workspace and of the ones beneath it, the root covering the whole tree.
      *
      * @return list<int|string>
      */
@@ -96,25 +92,25 @@ class Reach
             return [$workspace];
         }
 
-        $home = (string) $workspace === (string) Workspace::HOME;
-        $query = $home ? Workspaces::query() : Workspaces::whereBeneath(Workspaces::scoped(), $workspace);
+        $query = Workspaces::whereBeneath(Workspaces::scoped(), $workspace);
 
         /** @var string $keyName */
-        $keyName = $home ? $query->getModel()->getKeyName() : $query->getModel()->getQualifiedKeyName();
+        $keyName = $query->getModel()->getQualifiedKeyName();
 
-        return [...($home ? [Workspace::HOME] : []), ...array_values($query->pluck($keyName)->all())];
+        return array_values($query->pluck($keyName)->all());
     }
 
     /**
      * Limit a query on a column that holds workspace keys to the workspace and the ones beneath it, in the query itself.
-     *
-     * The home workspace is not one: a caller acting in it has no limit to apply.
      */
     public function whereBeneath(QueryBuilder $query, string $column, int|string $workspace): QueryBuilder
     {
-        return Workspaces::model() === null
-            ? $query->where($column, $workspace)
-            : $query->whereIn($column, $this->keysBeneath($workspace));
+        if (Workspaces::model() === null) {
+            // With flat workspaces the home workspace covers all of them.
+            return (string) $workspace === (string) Workspace::HOME ? $query : $query->where($column, $workspace);
+        }
+
+        return $query->whereIn($column, $this->keysBeneath($workspace));
     }
 
     /**
@@ -127,9 +123,7 @@ class Reach
             return $query->whereIn($column, [Workspace::HOME, $workspace]);
         }
 
-        return $query->where(fn (QueryBuilder $inner) => $inner
-            ->where($column, Workspace::HOME)
-            ->orWhereIn($column, $this->keysAbove($workspace)));
+        return $query->whereIn($column, $this->keysAbove($workspace));
     }
 
     /**
@@ -143,8 +137,7 @@ class Reach
         }
 
         return $query->where(fn (QueryBuilder $inner) => $inner
-            ->where($column, Workspace::HOME)
-            ->orWhereIn($column, $this->keysAbove($workspace))
+            ->whereIn($column, $this->keysAbove($workspace))
             ->orWhereIn($column, $this->keysBeneath($workspace)));
     }
 
@@ -180,7 +173,7 @@ class Reach
      */
     public function within(): NestedSetBuilder
     {
-        return (string) Workspace::id() === (string) Workspace::HOME ? Workspaces::scoped() : Workspaces::whereBeneath(Workspaces::scoped(), Workspace::id());
+        return Workspaces::whereBeneath(Workspaces::scoped(), Workspace::id());
     }
 
     /**

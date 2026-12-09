@@ -14,10 +14,15 @@ use Hypervel\Support\Facades\Cache;
 use Hypervel\Support\Facades\DB;
 use Ipsocode\Acl\Models\AclWorkspace;
 use Ipsocode\Acl\Tenant;
+use Ipsocode\Acl\Workspace;
 
 class Workspaces
 {
     public const WRITING_CONTEXT_KEY = '__acl.workspace.writing';
+
+    public const ROOT_CONTEXT_KEY = '__acl.workspace.root';
+
+    public const ROOT_NAME = 'Home';
 
     /**
      * Determine whether workspaces partition the permission tables.
@@ -67,6 +72,50 @@ class Workspaces
     }
 
     /**
+     * Determine whether workspaces are a tree of rows, whose root is the home of every org role.
+     */
+    public static function treed(): bool
+    {
+        return static::enabled() && static::model() !== null;
+    }
+
+    /**
+     * Get the key of the workspace that holds an org role given no workspace: the root of the
+     * current tenant's tree, or the home workspace when workspaces are flat or off.
+     *
+     * The root is looked up once per coroutine, by tenant, and created the first time a tenant needs it.
+     */
+    public static function topKey(): int|string
+    {
+        if (! static::treed()) {
+            return Workspace::HOME;
+        }
+
+        $tenant = (string) Tenant::id();
+
+        /** @var array<string, int|string> $roots */
+        $roots = CoroutineContext::get(self::ROOT_CONTEXT_KEY, []);
+
+        if (! isset($roots[$tenant])) {
+            $roots[$tenant] = static::root()->getKey();
+
+            CoroutineContext::set(self::ROOT_CONTEXT_KEY, $roots);
+        }
+
+        return $roots[$tenant];
+    }
+
+    /**
+     * Get the root of the current tenant's tree, creating it when the tenant has no workspace yet.
+     */
+    public static function root(): Model
+    {
+        $find = static fn (): ?Model => static::scoped()->whereIsRoot()->orderBy('_lft')->first();
+
+        return $find() ?? static::write(Tenant::id(), fn (): Model => $find() ?? static::query()->create(['name' => self::ROOT_NAME]));
+    }
+
+    /**
      * Start a query on the current tenant's tree of the workspace model, which the nested set's lookups by key need.
      *
      * @return QueryBuilder<Model>
@@ -86,26 +135,26 @@ class Workspaces
     /**
      * Limit a query on the workspace model to a workspace and the ones beneath it, joining the workspace to read its bounds.
      *
-     * The nested set looks a key up in a query of its own; this keeps it to the one query. A key that is not in the tree matches nothing.
+     * The nested set looks a key up in a query of its own; this keeps it to the one query. A key that is not in the tree matches nothing. Joining twice needs a different alias for each anchor.
      *
      * @template TModel of Model
      *
      * @param QueryBuilder<TModel> $query
      * @return QueryBuilder<TModel>
      */
-    public static function whereBeneath(QueryBuilder $query, int|string $key): QueryBuilder
+    public static function whereBeneath(QueryBuilder $query, int|string $key, string $anchor = '_anchor'): QueryBuilder
     {
         $model = $query->getModel();
         $table = $model->getTable();
         $tenant = Teams::tenantColumn();
 
-        return $query->select($table . '.*')->join($table . ' as _anchor', function (JoinClause $join) use ($model, $table, $key, $tenant): void {
-            $join->on($table . '._lft', '>=', '_anchor._lft')
-                ->on($table . '._rgt', '<=', '_anchor._rgt')
-                ->where('_anchor.' . $model->getKeyName(), '=', $key);
+        return $query->select($table . '.*')->join($table . ' as ' . $anchor, function (JoinClause $join) use ($model, $table, $key, $tenant, $anchor): void {
+            $join->on($table . '._lft', '>=', $anchor . '._lft')
+                ->on($table . '._rgt', '<=', $anchor . '._rgt')
+                ->where($anchor . '.' . $model->getKeyName(), '=', $key);
 
             if ($tenant !== null) {
-                $join->on($table . '.' . $tenant, '=', '_anchor.' . $tenant);
+                $join->on($table . '.' . $tenant, '=', $anchor . '.' . $tenant);
             }
         });
     }

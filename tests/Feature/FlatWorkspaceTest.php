@@ -70,6 +70,8 @@ class FlatWorkspaceTest extends WorkspaceTestCase
         $berlin = $this->app->make(Reach::class)->whereBeneath($orgs->forTeam($ops), $orgs->workspaceColumn(), 'berlin');
 
         $this->assertSame(1, $berlin->count());
+        $this->assertSame(2, $this->app->make(Reach::class)->whereBeneath($orgs->forTeam($ops), $orgs->workspaceColumn(), Workspace::HOME)->count());
+        $this->assertTrue($this->app->make(Reach::class)->exists('berlin'));
     }
 
     public function testRolesApplyInTheWorkspaceTheRequestNames(): void

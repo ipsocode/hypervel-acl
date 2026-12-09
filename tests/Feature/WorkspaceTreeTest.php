@@ -4,14 +4,19 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Tests\Feature;
 
+use Hypervel\Context\CoroutineContext;
 use Hypervel\Database\Schema\Blueprint;
 use Hypervel\Support\Facades\DB;
 use Hypervel\Support\Facades\Schema;
+use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Models\AclWorkspace;
+use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tests\WorkspaceTestCase;
+use Ipsocode\Acl\Workspace;
 use Ipsocode\Acl\Workspaces\Reach;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Workbench\App\Models\User;
 
 use function Hypervel\Coroutine\parallel;
 
@@ -136,6 +141,60 @@ class WorkspaceTreeTest extends WorkspaceTestCase
         Schema::create('acl_workspaces', fn (Blueprint $table) => $table->id() && $table->string('name'));
 
         $this->artisan('acl:status')->expectsOutputToContain('add_workspace_nested_set')->assertExitCode(1);
+    }
+
+    public function testTheFirstOrgRoleOfATenantCreatesItsRootOnce(): void
+    {
+        $this->assertSame(0, AclWorkspace::query()->count());
+
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $user = User::factory()->create();
+        $ops->addUser($user);
+
+        $root = AclWorkspace::query()->sole();
+
+        $this->assertSame('Home', $root->name);
+        $this->assertTrue($root->isRoot());
+        $this->assertSame([$root->id], $user->teams()->pluck('acl_workspaces.id')->all());
+
+        // The root is looked up once per coroutine, however often the workspace is read.
+        CoroutineContext::forget(Workspaces::ROOT_CONTEXT_KEY);
+
+        $queries = $this->workspaceQueries(function (): void {
+            foreach (range(1, 5) as $ignored) {
+                Workspace::id();
+            }
+        });
+
+        $this->assertCount(1, $queries);
+        $this->assertSame($root->id, Workspace::id());
+    }
+
+    public function testTwoFirstRequestsOfATenantEndWithOneRoot(): void
+    {
+        $keys = parallel([
+            function (): int|string {
+                usleep(1000);
+
+                return Workspaces::topKey();
+            },
+            function (): int|string {
+                usleep(1000);
+
+                return Workspaces::topKey();
+            },
+        ]);
+
+        $this->assertSame($keys[0], $keys[1]);
+        $this->assertSame(1, AclWorkspace::query()->count());
+    }
+
+    public function testAStatusReportNamesATreeThatHasTwoRoots(): void
+    {
+        AclWorkspace::create(['name' => 'First']);
+        AclWorkspace::create(['name' => 'Second']);
+
+        $this->artisan('acl:status')->expectsOutputToContain('has 2 roots, not one')->assertExitCode(1);
     }
 
     public function testAStatusReportNamesABrokenTreeAndFixTreeClearsIt(): void

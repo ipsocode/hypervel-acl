@@ -126,10 +126,19 @@ class StatusCommand extends Command
         $problems = [];
 
         foreach ($tenants as $tenant) {
-            $errors = Workspaces::model()::scoped($column === null ? [] : [$column => $tenant])->getTotalErrors(); // @phpstan-ignore staticMethod.notFound (a workspace model uses HasNode)
+            $scope = $column === null ? [] : [$column => $tenant];
+            $label = $column === null ? 'The workspace tree' : "The workspace tree of tenant [{$tenant}]";
+            $model = Workspaces::model();
+
+            $roots = $model::scoped($scope)->whereIsRoot()->count(); // @phpstan-ignore staticMethod.notFound (a workspace model uses HasNode)
+            $errors = $model::scoped($scope)->getTotalErrors(); // @phpstan-ignore staticMethod.notFound (a workspace model uses HasNode)
+
+            if ($roots !== 1) {
+                $problems[] = "{$label} has {$roots} roots, not one.";
+            }
 
             if ($errors > 0) {
-                $problems[] = ($column === null ? 'The workspace tree' : "The workspace tree of tenant [{$tenant}]") . " has {$errors} errors: repair it with fixTree().";
+                $problems[] = "{$label} has {$errors} errors: repair it with fixTree().";
             }
         }
 

@@ -122,8 +122,6 @@ class TeamController extends Controller
             }
 
             $team->removeUser($user, $workspace);
-        } elseif ((string) Workspace::id() === (string) Workspace::HOME) {
-            $team->removeUser($user);
         } else {
             // Without a workspace, the org roles within the reach of the request's own.
             $team->removeUser($user, $this->memberWorkspaces($team, $user->getKey()));

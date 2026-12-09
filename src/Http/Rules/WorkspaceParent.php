@@ -7,8 +7,8 @@ namespace Ipsocode\Acl\Http\Rules;
 use Closure;
 use Hypervel\Contracts\Validation\ValidationRule;
 use Ipsocode\Acl\Access\OrgRoles;
+use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tenant;
-use Ipsocode\Acl\Workspace;
 use Ipsocode\Acl\Workspaces\Reach;
 
 class WorkspaceParent implements ValidationRule
@@ -24,7 +24,7 @@ class WorkspaceParent implements ValidationRule
 
     /**
      * Validate that the parent is a workspace beneath the one the request acts in, and not the
-     * workspace being moved or one beneath it; only the home workspace may place one at the top.
+     * workspace being moved or one beneath it; only the root has none.
      */
     public function validate(string $attribute, mixed $value, Closure $fail): void
     {
@@ -35,9 +35,16 @@ class WorkspaceParent implements ValidationRule
         }
 
         if ($value === null || $value === '') {
-            if ((string) Workspace::id() !== (string) Workspace::HOME) {
-                $fail('Only an org role in the home workspace places a workspace at the top.');
+            // The tree has one root: a workspace may be the root only while there is none, or if it is.
+            if ($this->current === null ? Workspaces::scoped()->whereIsRoot()->exists() : ! Workspaces::scoped()->whereIsRoot()->whereKey($this->current)->exists()) {
+                $fail('A workspace needs a parent: the tree has one root.');
             }
+
+            return;
+        }
+
+        if ($this->current !== null && Workspaces::scoped()->whereIsRoot()->whereKey($this->current)->exists()) {
+            $fail('The root workspace cannot be moved.');
 
             return;
         }

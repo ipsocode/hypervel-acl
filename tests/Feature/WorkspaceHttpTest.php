@@ -14,6 +14,7 @@ use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Models\AclWorkspace;
 use Ipsocode\Acl\Models\Role;
+use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tests\Fixtures\AppWorkspace;
 use Ipsocode\Acl\Tests\WorkspaceTestCase;
 use Ipsocode\Acl\Workspaces\Reach;
@@ -40,14 +41,14 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $this->corporate = AclWorkspace::create(['name' => 'Corporate', 'kind' => 'corporate']);
         $this->north = AclWorkspace::create(['name' => 'North', 'kind' => 'region', 'parent_id' => $this->corporate->id]);
         $this->branch = AclWorkspace::create(['name' => 'Branch', 'kind' => 'branch', 'parent_id' => $this->north->id]);
-        $this->elsewhere = AclWorkspace::create(['name' => 'Elsewhere']);
+        $this->elsewhere = AclWorkspace::create(['name' => 'Elsewhere', 'parent_id' => $this->corporate->id]);
 
         (new AclSeeder)->run();
 
         $this->admins = AclTeam::create(['name' => 'Admins']);
         $this->admins->syncTeamRoles(['manager']);
 
-        // An org role in the home workspace covers the whole tree.
+        // An org role in the root covers the whole tree.
         $admin = User::factory()->create();
         $this->admins->addUser($admin);
 
@@ -78,7 +79,7 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $this->postJson('acl/workspaces', ['name' => 'North', 'parent_id' => $this->north->id])->assertCreated();
         $this->putJson("acl/workspaces/{$sibling->id}", ['name' => 'North'])->assertUnprocessable()->assertJsonValidationErrors('name');
         $this->putJson("acl/workspaces/{$sibling->id}", ['name' => 'Sibling', 'parent_id' => $this->corporate->id])->assertOk();
-        $this->postJson('acl/workspaces', ['name' => 'Elsewhere', 'parent_id' => null])->assertCreated();
+        $this->postJson('acl/workspaces', ['name' => 'Elsewhere', 'parent_id' => $this->north->id])->assertCreated();
     }
 
     public function testAWorkspaceIsShownWithItsAncestors(): void
@@ -109,7 +110,7 @@ class WorkspaceHttpTest extends WorkspaceTestCase
 
         $this->putJson("acl/workspaces/{$this->corporate->id}", ['name' => 'Corporate', 'parent_id' => $this->north->id])->assertUnprocessable();
         $this->putJson("acl/workspaces/{$this->north->id}", ['name' => 'North', 'parent_id' => $this->north->id])->assertUnprocessable();
-        $this->putJson("acl/workspaces/{$this->north->id}", ['name' => 'North', 'parent_id' => null])->assertOk();
+        $this->putJson("acl/workspaces/{$this->north->id}", ['name' => 'North', 'parent_id' => null])->assertUnprocessable();
     }
 
     public function testAWorkspaceWithChildrenCannotBeDeleted(): void
@@ -136,7 +137,7 @@ class WorkspaceHttpTest extends WorkspaceTestCase
 
     public function testTheReachIsTheWorkspaceTheRequestActsInAndBeneath(): void
     {
-        $this->getJson('acl/reach')->assertOk()->assertJsonCount(5, 'data');
+        $this->getJson('acl/reach')->assertOk()->assertJsonCount(4, 'data');
         $this->withHeader('X-Workspace', (string) $this->north->id)->getJson('acl/reach')->assertOk()->assertJsonCount(2, 'data');
     }
 
@@ -165,15 +166,18 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $this->assertSame(0, $this->orgRoles($other)->count());
     }
 
-    public function testOnlyTheHomeWorkspaceCreatesOrMovesAWorkspaceToTheTop(): void
+    public function testTheTreeHasOneRootThatCannotBeMovedOrDeleted(): void
     {
-        $this->postJson('acl/workspaces', ['name' => 'Root'])->assertCreated();
+        $this->postJson('acl/workspaces', ['name' => 'Root'])->assertUnprocessable();
+        $this->postJson('acl/workspaces', ['name' => 'Root', 'parent_id' => null])->assertUnprocessable();
+        $this->putJson("acl/workspaces/{$this->branch->id}", ['name' => 'Branch', 'parent_id' => null])->assertUnprocessable();
+        $this->putJson("acl/workspaces/{$this->corporate->id}", ['name' => 'Group', 'parent_id' => $this->branch->id])->assertUnprocessable();
+        $this->deleteJson("acl/workspaces/{$this->corporate->id}")->assertUnprocessable();
 
-        $this->withHeader('X-Workspace', (string) $this->north->id)->postJson('acl/workspaces', ['name' => 'Root'])->assertUnprocessable();
-        $this->withHeader('X-Workspace', (string) $this->north->id)->postJson('acl/workspaces', ['name' => 'Root', 'parent_id' => null])->assertUnprocessable();
-        $this->withHeader('X-Workspace', (string) $this->north->id)->putJson("acl/workspaces/{$this->branch->id}", ['name' => 'Branch', 'parent_id' => null])->assertUnprocessable();
-        $this->withHeader('X-Workspace', (string) $this->north->id)->putJson("acl/workspaces/{$this->branch->id}", ['name' => 'Renamed'])->assertOk();
-        $this->assertSame($this->north->id, $this->branch->refresh()->parent_id);
+        // The root is renamed, and stays the root.
+        $this->putJson("acl/workspaces/{$this->corporate->id}", ['name' => 'Group', 'parent_id' => null])->assertOk();
+        $this->assertSame($this->corporate->id, Workspaces::scoped()->whereIsRoot()->value('id'));
+        $this->assertSame($this->corporate->id, Workspaces::root()->getKey());
     }
 
     public function testAWorkspaceThatDoesNotExistIsRefusedAndNotRemembered(): void

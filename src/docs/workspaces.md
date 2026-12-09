@@ -33,12 +33,12 @@ Change workspaces through the model, as the nested set requires: a raw query tha
 
 If you use your own workspace model, add `HasNode` to it and name the tenant column in `getScopeAttributes()` when tenants are on. Publish the `add_workspace_nested_set` migration with `acl:setup`: it adds the missing columns and indexes and computes the bounds of every tenant's tree from the parents already stored.
 
-Until the home workspace becomes a workspace of its own, an org role held in it still covers every workspace of the tenant.
-
 <a name="the-home-workspace-and-globals-team"></a>
 ## The Home Workspace and Globals Team
 
-Workspace `0` is the home workspace, the default when none is set. An org role held there covers every workspace.
+With a workspace model, the root of a tenant's tree is the home workspace: a row like any other, which you can list, rename and attach models to, and the default when none is set. An org role held there covers every workspace of the tenant. The root is the one workspace without a parent. It is created the first time a tenant gets a workspace or an org role, and `Workspaces::root()` returns it. Creating a second workspace without a parent, moving the root and deleting the root are refused, and `acl:status` reports a tenant whose tree has more or fewer than one root.
+
+With flat workspaces, or with workspaces off, workspace `0` is the home workspace, the default when none is set, and an org role held there covers every workspace.
 
 Each tenant has a `Globals` team, created the first time a team is. With workspaces on, a team that inherits no other team inherits `Globals`, so the roles you give it are held by everyone in the tenant. Use `Teams::globals()` to get it.
 

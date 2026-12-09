@@ -49,7 +49,7 @@ interface Team
     /**
      * Add a user to the team, giving the user the team's roles, in a workspace when workspaces are on.
      */
-    public function addUser(Model $user, int|string $workspace = Workspace::HOME): void;
+    public function addUser(Model $user, int|string|null $workspace = null): void;
 
     /**
      * Remove a user from the team, taking the team's roles away, in one workspace, a list of them or all.

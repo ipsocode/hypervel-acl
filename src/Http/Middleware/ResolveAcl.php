@@ -108,15 +108,10 @@ class ResolveAcl
 
             abort_unless($memberships->isNotEmpty(), 403, 'The user holds no org role.');
 
-            $workspace = $memberships->count() === 1 ? $memberships->first()->workspace : Workspace::HOME;
+            $workspace = $memberships->count() === 1 ? $memberships->first()->workspace : Workspaces::topKey();
         }
 
         $membership = $this->orgs->covering($user, Tenant::id(), $workspace);
-
-        // The home workspace covers all, so a workspace that does not exist must be refused apart: it may come from the request, and must not be cached or kept in the session.
-        if ($membership !== null && (string) $membership->workspace === (string) Workspace::HOME && ! $this->reach->exists($workspace)) {
-            $membership = null;
-        }
 
         if ($membership === null) {
             // A selection kept from before the user's org roles changed must not lock them out.
