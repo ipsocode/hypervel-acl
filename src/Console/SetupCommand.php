@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Console;
 
+use Carbon\CarbonImmutable;
 use Hypervel\Console\Command;
 use Hypervel\Permission\Support\Config as PermissionConfig;
 use Hypervel\Support\Facades\Date;
@@ -14,6 +15,7 @@ use Ipsocode\Acl\Console\Concerns\FindsTeamMigrations;
 use Ipsocode\Acl\Support\Config;
 use Ipsocode\Acl\Support\Frontend;
 use Ipsocode\Acl\Support\KeyType;
+use Symfony\Component\Console\Input\InputInterface;
 
 use function Hypervel\Prompts\select;
 
@@ -89,8 +91,11 @@ class SetupCommand extends Command
             return self::SUCCESS;
         }
 
+        /** @var InputInterface $input */
+        $input = $this->input;
+
         // A script passes --force or --no-interaction and is never asked.
-        if (! $force && $this->input->isInteractive() && ! $this->confirm('Proceed with the migration creation?', true)) {
+        if (! $force && $input->isInteractive() && ! $this->confirm('Proceed with the migration creation?', true)) {
             return self::SUCCESS;
         }
 
@@ -100,6 +105,7 @@ class SetupCommand extends Command
         }
 
         // Ours must sort after the permission migration, whatever clock published it.
+        /** @var CarbonImmutable $time */
         $time = collect($this->migrationNames())
             ->map(fn (string $name) => preg_match('/^(\d{4}_\d{2}_\d{2}_\d{6})_/', $name, $match) ? Date::createFromFormat('Y_m_d_His', $match[1]) : null)
             ->filter()
@@ -132,7 +138,10 @@ class SetupCommand extends Command
      */
     protected function chooseKeyType(): void
     {
-        if (Config::keyType() !== null || KeyType::fromPermissionsTable() !== null || ! $this->input->isInteractive()) {
+        /** @var InputInterface $input */
+        $input = $this->input;
+
+        if (Config::keyType() !== null || KeyType::fromPermissionsTable() !== null || ! $input->isInteractive()) {
             return;
         }
 

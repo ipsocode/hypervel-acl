@@ -147,7 +147,9 @@ class StatusCommand extends Command
             return ["The users table {$user->getTable()} does not exist: the org roles table references it, so migrate it first."];
         }
 
-        $column = KeyType::fromTable($user->getTable(), $user->getKeyName());
+        /** @var string $keyName */
+        $keyName = $user->getKeyName();
+        $column = KeyType::fromTable($user->getTable(), $keyName);
         $generated = KeyType::fromModel($model);
 
         if ($column === null || $column === $generated) {

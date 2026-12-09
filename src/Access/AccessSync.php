@@ -264,8 +264,11 @@ class AccessSync
             $found = [];
 
             // Unscoped, so the cached list is the same whichever tenant builds it.
+            /** @var string $keyName */
+            $keyName = $team->getKeyName();
+
             while ($queue !== []) {
-                foreach (Teams::query()->withoutGlobalScope(Teams::TENANT_SCOPE)->where($column, array_pop($queue))->pluck($team->getKeyName()) as $key) {
+                foreach (Teams::query()->withoutGlobalScope(Teams::TENANT_SCOPE)->where($column, array_pop($queue))->pluck($keyName) as $key) {
                     if (! isset($seen[(string) $key])) {
                         $seen[(string) $key] = true;
                         $queue[] = $key;
