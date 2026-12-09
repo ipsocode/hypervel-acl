@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Http\Requests;
 
 use Closure;
+use Hypervel\Database\Eloquent\Builder;
+use Hypervel\Database\Eloquent\Model;
 use Hypervel\Foundation\Http\FormRequest;
 use Hypervel\Permission\PermissionRegistrar;
 use Ipsocode\Acl\Support\Config;
@@ -29,9 +31,12 @@ class TeamRequest extends FormRequest
 
         $rules = [
             'name' => ['required', 'string', function (string $attribute, mixed $value, Closure $fail) use ($column, $tenant, $current): void {
-                $taken = Teams::query()->withoutGlobalScope(Teams::TENANT_SCOPE)
+                /** @var Builder<Model> $teams */
+                $teams = Teams::query();
+
+                $taken = $teams->withoutGlobalScope(Teams::TENANT_SCOPE)
                     ->where('name', $value)
-                    ->when($column !== null, fn ($query) => $query->where($column, Teams::query()->find($tenant)?->tenant()))
+                    ->when($column, fn ($query, string $name) => $query->where($name, Teams::query()->find($tenant)?->tenant()))
                     ->when($current !== null, fn ($query) => $query->whereKeyNot($current))
                     ->exists();
 

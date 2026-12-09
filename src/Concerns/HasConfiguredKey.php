@@ -49,7 +49,10 @@ trait HasConfiguredKey
      */
     public function uniqueIds(): array
     {
-        return $this->usesUniqueIds() ? [$this->getKeyName()] : [];
+        /** @var string $key */
+        $key = $this->getKeyName();
+
+        return $this->usesUniqueIds() ? [$key] : [];
     }
 
     /**
