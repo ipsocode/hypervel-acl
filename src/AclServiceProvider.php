@@ -45,11 +45,6 @@ class AclServiceProvider extends ServiceProvider
         $this->app->singleton(PermissionRegistrar::class, TenantPermissionRegistrar::class);
 
         $this->app->singleton(WorkspaceResolver::class, RequestWorkspaceResolver::class);
-
-        // The framework reads the partition whenever it queries or caches; without one set, the home workspace.
-        if (Workspaces::enabled()) {
-            PermissionRegistrar::resolvePartitionUsing(Workspaces::column(), static fn (): int|string => Workspace::id());
-        }
     }
 
     public function boot(): void
@@ -64,7 +59,6 @@ class AclServiceProvider extends ServiceProvider
 
             $this->publishesMigrations([
                 __DIR__ . '/../database/migrations/2026_10_29_000002_create_acl_teams_table.php' => database_path('migrations/2026_10_29_000002_create_acl_teams_table.php'),
-                __DIR__ . '/../database/migrations/2026_10_29_000003_create_acl_organizations_table.php' => database_path('migrations/2026_10_29_000003_create_acl_organizations_table.php'),
                 __DIR__ . '/../database/migrations/2026_10_29_000004_create_acl_workspaces_table.php' => database_path('migrations/2026_10_29_000004_create_acl_workspaces_table.php'),
                 __DIR__ . '/../database/migrations/2026_10_29_000005_create_acl_team_role_table.php' => database_path('migrations/2026_10_29_000005_create_acl_team_role_table.php'),
             ], 'acl-migrations');
@@ -86,8 +80,6 @@ class AclServiceProvider extends ServiceProvider
         if (Workspaces::enabled() && Workspaces::usesPackageModel()) {
             $this->loadMigrationsFrom(__DIR__ . '/../database/migrations/2026_10_29_000004_create_acl_workspaces_table.php');
         }
-
-        $this->loadMigrationsFrom(__DIR__ . '/../database/migrations/2026_10_29_000003_create_acl_organizations_table.php');
 
         $this->registerListeners();
 
@@ -143,30 +135,23 @@ class AclServiceProvider extends ServiceProvider
     }
 
     /**
-     * Add the global --team, --tenant and --workspace options, the way --env works.
+     * Add the global --tenant and --workspace options, the way --env works.
      */
     protected function registerConsoleOptions(): void
     {
         Event::listen(ArtisanStarting::class, static function (ArtisanStarting $event): void {
             $event->artisan->getDefinition()->addOption(new InputOption(
-                'team',
-                null,
-                InputOption::VALUE_REQUIRED,
-                'The permissions team to run the command as',
-            ));
-
-            $event->artisan->getDefinition()->addOption(new InputOption(
                 'workspace',
                 null,
                 InputOption::VALUE_REQUIRED,
-                'The workspace to run the command in',
+                'The workspace to run the command in, and as the permissions team; it implies its own tenant',
             ));
 
             $event->artisan->getDefinition()->addOption(new InputOption(
                 'tenant',
                 null,
                 InputOption::VALUE_REQUIRED,
-                'The tenant to run the command in; --team implies its own',
+                'The tenant to run the command in; --workspace implies its own',
             ));
         });
 
@@ -174,29 +159,28 @@ class AclServiceProvider extends ServiceProvider
         Event::listen(BeforeHandle::class, static function (BeforeHandle $event): void {
             $tenant = $event->input->hasParameterOption('--tenant') ? $event->input->getParameterOption('--tenant', null, true) : null;
 
-            if ($event->input->hasParameterOption('--team')) {
-                $team = $event->input->getParameterOption('--team', null, true);
+            if ($event->input->hasParameterOption('--workspace')) {
+                $workspace = $event->input->getParameterOption('--workspace', null, true);
 
-                setPermissionsTeamId($team);
+                setPermissionsTeamId($workspace);
 
-                // The team's tenant is read without the tenant scope, the way ResolveAcl and AccessSync read it.
-                $teamTenant = Teams::tenantColumn() === null
+                // The workspace's tenant is read without the tenant scope, as the request resolver reads it.
+                $column = Teams::tenantColumn();
+                $workspaceTenant = $column === null || Workspaces::model() === null
                     ? null
-                    : Teams::query()->withoutGlobalScope(Teams::TENANT_SCOPE)->whereKey($team)->first()?->tenant();
+                    : Workspaces::query()->withoutGlobalScope(Teams::TENANT_SCOPE)->whereKey($workspace)->first()?->getAttribute($column);
 
-                if ($tenant !== null && $teamTenant !== null && (string) $tenant !== (string) $teamTenant) {
-                    throw new InvalidArgumentException("The team [{$team}] belongs to tenant [{$teamTenant}], not [{$tenant}].");
+                if ($tenant !== null && $workspaceTenant !== null && (string) $tenant !== (string) $workspaceTenant) {
+                    throw new InvalidArgumentException("The workspace [{$workspace}] belongs to tenant [{$workspaceTenant}], not [{$tenant}].");
                 }
 
-                $tenant ??= $teamTenant;
+                $tenant ??= $workspaceTenant;
+
+                Workspace::set($workspace);
             }
 
             if ($tenant !== null) {
                 Tenant::set($tenant);
-            }
-
-            if ($event->input->hasParameterOption('--workspace')) {
-                Workspace::set($event->input->getParameterOption('--workspace', null, true));
             }
         });
     }

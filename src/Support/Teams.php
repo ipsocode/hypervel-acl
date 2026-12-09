@@ -13,9 +13,11 @@ use RuntimeException;
 
 class Teams
 {
-    public const ORGANIZATIONS_TABLE = 'acl_organizations';
-
     public const TEAM_ROLE_TABLE = 'acl_team_role';
+
+    public const TEAM_ROLE_TEAM = 'team_id';
+
+    public const TEAM_ROLE_ROLE = 'role_id';
 
     /**
      * The start of the name of a team's role, which the package keeps and application code must not edit.
@@ -31,12 +33,6 @@ class Teams
      * The name of the tenant scope, which `BelongsToTenant` registers and the unscoped queries remove.
      */
     public const TENANT_SCOPE = 'acl_tenant';
-
-    /**
-     * The precision membership timestamps are written at: a team's change and a member's sync
-     * are compared to the millisecond.
-     */
-    public const DATE_FORMAT = 'Y-m-d H:i:s.v';
 
     /**
      * Get the class of the team model: acl.models.team, else the package's.
@@ -88,22 +84,6 @@ class Teams
     public static function usesPackageModel(): bool
     {
         return static::model() === AclTeam::class;
-    }
-
-    /**
-     * Get the org role table's team column: permission.column_names.team_foreign_key.
-     */
-    public static function teamPivotKey(): string
-    {
-        return Config::teamPivotKey();
-    }
-
-    /**
-     * Get the org role table's user column: acl.column_names.user_pivot_key, else user_id.
-     */
-    public static function userPivotKey(): string
-    {
-        return Config::userPivotKey();
     }
 
     /**

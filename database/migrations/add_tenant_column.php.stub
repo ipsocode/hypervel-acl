@@ -13,7 +13,7 @@ return new class extends Migration {
      * Run the migrations.
      *
      * With acl.tenant on, adds acl.column_names.tenant_foreign_key to the five permission tables,
-     * the team table and the org role table, wherever it is missing. No row is shared between
+     * and the team table, wherever it is missing. No row is shared between
      * tenants, so the column is required on the tables whose rows the package stamps, and a row
      * already there, which would have no tenant, fails the migration. The lead_tenant_unique_keys
      * migration then puts it first in their unique keys.
@@ -64,7 +64,7 @@ return new class extends Migration {
     }
 
     /**
-     * Get the tables whose rows the package stamps with their tenant: roles, permissions, teams and org roles.
+     * Get the tables whose rows the package stamps with their tenant: roles, permissions and teams.
      *
      * @return list<string>
      */
@@ -73,11 +73,11 @@ return new class extends Migration {
         $names = config()->array('permission.table_names');
         $model = Teams::model();
 
-        return [$names['roles'], $names['permissions'], (new $model)->getTable(), Teams::ORGANIZATIONS_TABLE];
+        return [$names['roles'], $names['permissions'], (new $model)->getTable()];
     }
 
     /**
-     * Get the tables that carry a tenant: the permission tables, the team table and the org role table.
+     * Get the tables that carry a tenant: the permission tables and the team table.
      *
      * @return list<string>
      */
@@ -93,7 +93,6 @@ return new class extends Migration {
             $names['model_has_permissions'],
             $names['role_has_permissions'],
             (new $model)->getTable(),
-            Teams::ORGANIZATIONS_TABLE,
         ];
     }
 };

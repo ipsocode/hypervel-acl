@@ -1,0 +1,140 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Ipsocode\Acl\Access;
+
+use Hypervel\Database\Eloquent\Model;
+use Hypervel\Database\Query\Builder as QueryBuilder;
+use Hypervel\Permission\Guard;
+use Hypervel\Permission\PermissionRegistrar;
+use Hypervel\Permission\Support\Config;
+use Hypervel\Support\Facades\DB;
+use Ipsocode\Acl\Contracts\Team;
+use Ipsocode\Acl\Support\Config as AclConfig;
+use Ipsocode\Acl\Support\Teams;
+
+/**
+ * The org roles: the assignments of team roles to users, one `model_has_roles` row per guard of
+ * the team's role, whose team key is the workspace the org role is held in.
+ */
+class OrgRoles
+{
+    public function __construct(protected PermissionRegistrar $registrar)
+    {
+    }
+
+    /**
+     * Start a query on the org roles of a tenant, or of the only one with tenants off.
+     */
+    public function rows(int|string|null $tenant): QueryBuilder
+    {
+        $column = Teams::tenantColumn();
+
+        return DB::table(Config::modelHasRolesTable())
+            ->join(Config::rolesTable(), Config::rolesTable() . '.id', '=', Config::modelHasRolesTable() . '.' . $this->registrar->pivotRole)
+            ->where($this->roleName(), 'like', Teams::ROLE_PREFIX . '%')
+            ->when($column !== null, fn (QueryBuilder $query) => $query->where(Config::rolesTable() . '.' . $column, $tenant));
+    }
+
+    /**
+     * Start a query on the org roles of a team.
+     *
+     * @param Model&Team $team
+     */
+    public function forTeam(Team $team): QueryBuilder
+    {
+        return $this->rows($team->tenant())->where($this->roleName(), Teams::roleName($team));
+    }
+
+    /**
+     * Start a query on the org roles a user holds in a tenant.
+     */
+    public function forUser(Model $user, int|string|null $tenant): QueryBuilder
+    {
+        return $this->rows($tenant)
+            ->where(Config::modelHasRolesTable() . '.model_type', $user->getMorphClass())
+            ->where($this->userColumn(), $user->getKey());
+    }
+
+    /**
+     * Get the column that holds the name of the team's role.
+     */
+    public function roleName(): string
+    {
+        return Config::rolesTable() . '.name';
+    }
+
+    /**
+     * Get the column that holds the user.
+     */
+    public function userColumn(): string
+    {
+        return Config::modelHasRolesTable() . '.' . Config::morphKey();
+    }
+
+    /**
+     * Get the column that holds the workspace the org role is held in.
+     */
+    public function workspaceColumn(): string
+    {
+        return Config::modelHasRolesTable() . '.' . Config::teamForeignKey();
+    }
+
+    /**
+     * Get the morph class of the users that hold org roles: those of the first guard.
+     */
+    public function userType(): string
+    {
+        /** @var class-string<Model> $model */
+        $model = Guard::getModelForGuard(AclConfig::guards()[0]);
+
+        return (new $model)->getMorphClass();
+    }
+
+    /**
+     * Get the key of the team a team role is named for.
+     */
+    public function teamKey(string $roleName): string
+    {
+        return substr($roleName, strlen(Teams::ROLE_PREFIX));
+    }
+
+    /**
+     * Assign the roles to a user in a workspace.
+     *
+     * @param list<Model> $roles
+     */
+    public function assign(Model $user, array $roles, int|string $workspace): void
+    {
+        $this->inWorkspace($workspace, fn () => $user->assignRole(...$roles)); // @phpstan-ignore method.notFound (the user uses HasRoles)
+    }
+
+    /**
+     * Take the roles from a user in a workspace.
+     *
+     * @param list<Model> $roles
+     */
+    public function remove(Model $user, array $roles, int|string $workspace): void
+    {
+        $this->inWorkspace($workspace, fn () => $user->removeRole(...$roles)); // @phpstan-ignore method.notFound (the user uses HasRoles)
+    }
+
+    /**
+     * Run the callback with the workspace as the permissions team, which keeps the assignments an org role is.
+     *
+     * @param callable(): mixed $callback
+     */
+    protected function inWorkspace(int|string $workspace, callable $callback): void
+    {
+        $previous = $this->registrar->getPermissionsTeamId();
+
+        $this->registrar->setPermissionsTeamId($workspace);
+
+        try {
+            $callback();
+        } finally {
+            $this->registrar->setPermissionsTeamId($previous);
+        }
+    }
+}

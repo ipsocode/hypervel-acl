@@ -7,12 +7,13 @@ namespace Ipsocode\Acl\Tests\Feature;
 use Hypervel\Database\QueryException;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\Cache;
-use Hypervel\Support\Facades\Date;
 use Hypervel\Support\Facades\DB;
-use Ipsocode\Acl\Access\AccessSync;
+use Ipsocode\Acl\Access\TeamChains;
+use Ipsocode\Acl\Access\TeamRoles;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Tests\TestCase;
+use Ipsocode\Acl\Workspace;
 use Workbench\App\Models\User;
 use Workbench\Database\Seeders\AclSeeder;
 
@@ -21,16 +22,6 @@ class TeamInheritanceTest extends TestCase
     protected function setUpInCoroutine(): void
     {
         (new AclSeeder)->run();
-    }
-
-    /**
-     * @return list<string>
-     */
-    protected function rolesOf(User $user, AclTeam $team): array
-    {
-        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($team);
-
-        return User::find($user->id)->getRoleNames()->sort()->values()->all();
     }
 
     public function testATeamHoldsTheRolesOfTheTeamsItInherits(): void
@@ -65,7 +56,7 @@ class TeamInheritanceTest extends TestCase
         $this->nextRequest($user);
 
         $this->assertEqualsCanonicalizing(['editor', 'member', 'restricted'], $this->rolesOf($user, $top));
-        $this->assertSame([$mid->id, $top->id], $this->app->make(AccessSync::class)->dependents($base));
+        $this->assertSame([$mid->id, $top->id], $this->app->make(TeamChains::class)->dependents($base));
     }
 
     public function testChangingTheInheritedTeamRebuildsTheMembers(): void
@@ -98,7 +89,7 @@ class TeamInheritanceTest extends TestCase
 
         $this->assertNull($base->inheritedTeam());
         $this->assertSame(['viewer'], $this->rolesOf($user, $base));
-        $this->assertSame([], $this->app->make(AccessSync::class)->dependents($lead));
+        $this->assertSame([], $this->app->make(TeamChains::class)->dependents($lead));
     }
 
     public function testClearingTheInheritedTeamTakesItsRolesAway(): void
@@ -129,9 +120,9 @@ class TeamInheritanceTest extends TestCase
 
         $a->syncTeamRoles(['viewer']);
         $b->syncTeamRoles(['member']);
-        $this->assertEqualsCanonicalizing(['member', 'viewer'], $this->app->make(AccessSync::class)->rolesFor($b));
+        $this->assertEqualsCanonicalizing(['member', 'viewer'], $this->app->make(TeamRoles::class)->rolesFor($b));
 
-        $this->assertCount(1, $this->app->make(AccessSync::class)->dependents($a));
+        $this->assertCount(1, $this->app->make(TeamChains::class)->dependents($a));
     }
 
     public function testTheApiRejectsADuplicateTeamName(): void
@@ -170,7 +161,7 @@ class TeamInheritanceTest extends TestCase
 
     public function testTheChainIsCachedUntilAnInheritedTeamChanges(): void
     {
-        $sync = $this->app->make(AccessSync::class);
+        $sync = $this->app->make(TeamChains::class);
         $base = AclTeam::create(['name' => 'Base']);
         $mid = AclTeam::create(['name' => 'Mid', 'inherit_id' => $base->id]);
         $top = AclTeam::create(['name' => 'Top', 'inherit_id' => $mid->id]);
@@ -190,15 +181,15 @@ class TeamInheritanceTest extends TestCase
 
     public function testDeletingATeamForgetsItsChain(): void
     {
-        $sync = $this->app->make(AccessSync::class);
+        $sync = $this->app->make(TeamChains::class);
         $team = AclTeam::create(['name' => 'Ops']);
         $sync->chainOf($team);
 
-        $this->assertTrue(Cache::has(AccessSync::CHAIN_CACHE_KEY_PREFIX . $team->id));
+        $this->assertTrue(Cache::has(TeamChains::CHAIN_CACHE_KEY_PREFIX . $team->id));
 
         $team->delete();
 
-        $this->assertFalse(Cache::has(AccessSync::CHAIN_CACHE_KEY_PREFIX . $team->id));
+        $this->assertFalse(Cache::has(TeamChains::CHAIN_CACHE_KEY_PREFIX . $team->id));
     }
 
     public function testDeletingATeamOthersInheritLeavesItsMembersRoles(): void
@@ -222,13 +213,13 @@ class TeamInheritanceTest extends TestCase
 
     public function testDependentsAreCachedAndFollowTeamsAddedMovedAndDeleted(): void
     {
-        $sync = $this->app->make(AccessSync::class);
+        $sync = $this->app->make(TeamChains::class);
         $base = AclTeam::create(['name' => 'Base']);
         $mid = AclTeam::create(['name' => 'Mid', 'inherit_id' => $base->id]);
         $other = AclTeam::create(['name' => 'Other']);
 
         $this->assertSame([$mid->id], $sync->dependents($base));
-        $this->assertTrue(Cache::has(AccessSync::DEPENDENTS_CACHE_KEY_PREFIX . $base->id));
+        $this->assertTrue(Cache::has(TeamChains::DEPENDENTS_CACHE_KEY_PREFIX . $base->id));
 
         // A new team two levels down reaches the cached list of the team at the top.
         $top = AclTeam::create(['name' => 'Top', 'inherit_id' => $mid->id]);
@@ -243,7 +234,7 @@ class TeamInheritanceTest extends TestCase
         $this->assertSame([$mid->id], $sync->dependents($other));
     }
 
-    public function testAChangeDeletesTheRolesOfTheTeamsMembersAndThoseBelowIt(): void
+    public function testAChangeReachesTheMembersOfTheTeamsBelowItWithoutWritingARow(): void
     {
         $base = AclTeam::create(['name' => 'Base']);
         $lead = AclTeam::create(['name' => 'Lead', 'inherit_id' => $base->id]);
@@ -256,58 +247,19 @@ class TeamInheritanceTest extends TestCase
 
         $lead->addUser($leadUser);
         $other->addUser($otherUser);
-        $before = DB::table('acl_teams')->pluck('updated_at', 'id');
-        $joined = DB::table(Teams::ORGANIZATIONS_TABLE)->pluck('updated_at', Teams::userPivotKey());
 
-        $this->travel(1)->seconds();
-        $this->app->make(AccessSync::class)->markChanged($base);
+        $rows = DB::table('model_has_roles')->get()->all();
 
-        // Lead's member holds nothing until their next request; Other's member is untouched.
-        $this->assertSame([], $this->rolesOf($leadUser, $lead));
+        $base->syncTeamRoles(['editor']);
+
+        $this->assertEquals($rows, DB::table('model_has_roles')->get()->all());
+        $this->assertSame(['editor'], $base->ownRoleNames());
+        $this->assertSame(['editor', 'viewer'], $this->rolesOf($leadUser, $lead));
         $this->assertSame(['viewer'], $this->rolesOf($otherUser, $other));
 
-        // The teams keep their own roles.
-        $this->assertSame(['viewer'], $lead->ownRoleNames());
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
 
-        $changed = DB::table(Teams::ORGANIZATIONS_TABLE)->pluck('updated_at', Teams::userPivotKey());
-        $teams = DB::table('acl_teams')->pluck('updated_at', 'id');
-
-        // Stored to the millisecond, which the staleness check compares at.
-        $this->assertMatchesRegularExpression('/\.\d{3}$/', (string) $changed[$leadUser->id]);
-        $this->assertNotSame($joined[$leadUser->id], $changed[$leadUser->id]);
-        $this->assertSame($joined[$otherUser->id], $changed[$otherUser->id]);
-        $this->assertNotSame($before[$lead->id], $teams[$lead->id]);
-        $this->assertSame($before[$other->id], $teams[$other->id]);
-
-        $this->nextRequest($leadUser);
-        $this->assertSame(['viewer'], $this->rolesOf($leadUser, $lead));
-    }
-
-    public function testAMemberSyncedWhileTheRolesAreBeingDeletedIsRebuiltAgain(): void
-    {
-        $team = AclTeam::create(['name' => 'Base']);
-        $user = User::factory()->create();
-        $team->syncTeamRoles(['viewer']);
-        $team->addUser($user);
-
-        $sync = $this->app->make(AccessSync::class);
-        $synced = null;
-
-        // A request rebuilds the member just before the delete commits, and stores its sync time.
-        DB::listen(function ($query) use ($sync, $user, &$synced): void {
-            if ($synced === null && str_contains($query->sql, 'delete from') && str_contains($query->sql, 'model_has_roles')) {
-                $this->travel(2)->seconds();
-                $synced = Date::now()->format(Teams::DATE_FORMAT);
-                $sync->rememberSynced($user, 'key', $synced);
-            }
-        });
-
-        $this->travel(1)->seconds();
-        $sync->markChanged($team);
-
-        $changed = DB::table(Teams::ORGANIZATIONS_TABLE)->where(Teams::userPivotKey(), $user->id)->value('updated_at');
-
-        $this->assertNotNull($synced);
-        $this->assertTrue($sync->isStale($synced, $changed));
+        $this->assertTrue(User::find($leadUser->id)->can('articles.edit'));
+        $this->assertFalse(User::find($otherUser->id)->can('articles.edit'));
     }
 }

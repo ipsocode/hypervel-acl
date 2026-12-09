@@ -8,9 +8,7 @@ use Hypervel\Database\Seeder;
 use Hypervel\Permission\PermissionRegistrar;
 use Ipsocode\Acl\Contracts\RoleDefinition;
 use Ipsocode\Acl\Support\Teams;
-use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tenant;
-use Ipsocode\Acl\Workspace;
 
 abstract class AclSeeder extends Seeder
 {
@@ -24,8 +22,7 @@ abstract class AclSeeder extends Seeder
     /**
      * Seed the declared roles; running it again changes nothing.
      *
-     * Roles are created without a team, so every team may hold them, in each workspace of the
-     * model, or the current one without a model; run it again after adding a workspace.
+     * Roles are created without a team, so every team may hold them, once for every workspace.
      */
     public function run(): void
     {
@@ -35,12 +32,7 @@ abstract class AclSeeder extends Seeder
         $registrar->setPermissionsTeamId(null);
 
         try {
-            $definitions = array_values($this->definitions());
-
-            // Roles are the same in every workspace, each partition holding its own copy.
-            foreach (Workspaces::enabled() && Workspaces::model() !== null ? Workspaces::partitions() : [Workspace::id()] as $workspace) {
-                Workspace::run($workspace, fn () => $this->seed($definitions));
-            }
+            $this->seed(array_values($this->definitions()));
         } finally {
             $registrar->setPermissionsTeamId($previous);
         }
@@ -66,12 +58,9 @@ abstract class AclSeeder extends Seeder
             ->mapWithKeys(fn ($permission) => [$permission->guard_name . "\0" . $permission->name => true])
             ->all();
 
-        // A raw insert skips the tenant and partition stamping, so the current ones are written here.
+        // A raw insert skips the tenant stamping, so the current one is written here.
         $column = Teams::tenantColumn();
-        $tenant = [
-            ...($column === null ? [] : [$column => Tenant::required()]),
-            ...(Workspaces::enabled() ? [Workspaces::column() => Workspace::id()] : []),
-        ];
+        $tenant = $column === null ? [] : [$column => Tenant::required()];
 
         $now = now();
         $missing = [];

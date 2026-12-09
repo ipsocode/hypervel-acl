@@ -6,7 +6,6 @@ namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Database\Migrations\Migration;
 use Hypervel\Database\Schema\Blueprint;
-use Hypervel\Support\Facades\DB;
 use Hypervel\Support\Facades\Schema;
 use Hypervel\Support\Str;
 use Ipsocode\Acl\Models\AclTeam;
@@ -30,7 +29,7 @@ class CopiedKeyTypeTest extends TestCase
 
         $this->assertTrue(Str::isUuid($team->id));
         $this->assertSame($team->id, $inheriting->inherit_id);
-        $this->assertSame($team->id, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->value('team_id'));
+        $this->assertSame(Teams::roleName($team), $this->orgRoles($user)->value('roles.name'));
     }
 
     public function testTablesCopyTheRoleModelWhenThePermissionsTableIsMissing(): void
@@ -43,7 +42,7 @@ class CopiedKeyTypeTest extends TestCase
         $team->addUser($user);
 
         $this->assertTrue(Str::isUlid($team->id));
-        $this->assertSame($team->id, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->value('team_id'));
+        $this->assertSame(Teams::roleName($team), $this->orgRoles($user)->value('roles.name'));
     }
 
     /**
@@ -65,10 +64,9 @@ class CopiedKeyTypeTest extends TestCase
         ]);
 
         Schema::dropIfExists(Teams::TEAM_ROLE_TABLE);
-        Schema::dropIfExists(Teams::ORGANIZATIONS_TABLE);
         Schema::dropIfExists((new AclTeam)->getTable());
 
-        foreach (['000002_create_acl_teams_table', '000003_create_acl_organizations_table', '000005_create_acl_team_role_table'] as $migration) {
+        foreach (['000002_create_acl_teams_table', '000005_create_acl_team_role_table'] as $migration) {
             /** @var Migration $instance */
             $instance = require dirname(__DIR__, 2) . "/database/migrations/2026_10_29_{$migration}.php";
             $instance->up();

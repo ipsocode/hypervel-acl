@@ -6,9 +6,9 @@ namespace Ipsocode\Acl\Http\Rules;
 
 use Closure;
 use Hypervel\Contracts\Validation\ValidationRule;
-use Hypervel\Support\Facades\DB;
-use Ipsocode\Acl\Support\Teams;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Support\Workspaces;
+use Ipsocode\Acl\Tenant;
 use Ipsocode\Acl\Workspace;
 use Ipsocode\Acl\Workspaces\Reach;
 
@@ -66,15 +66,17 @@ class WorkspaceParent implements ValidationRule
      */
     protected function relatesOrgRoles(int|string $parent): bool
     {
-        $column = Workspaces::column();
-        $user = Teams::userPivotKey();
+        $orgs = app(OrgRoles::class);
 
         /** @var int|string $current */
         $current = $this->current;
 
-        return DB::table(Teams::ORGANIZATIONS_TABLE)
-            ->whereIn($column, [$current, ...Workspaces::descendantKeys([$current])])
-            ->whereIn($user, DB::table(Teams::ORGANIZATIONS_TABLE)->whereIn($column, Workspaces::ancestorKeys($parent))->select($user))
+        $user = $orgs->userColumn();
+        $workspace = $orgs->workspaceColumn();
+
+        return $orgs->rows(Tenant::id())
+            ->whereIn($workspace, [$current, ...Workspaces::descendantKeys([$current])])
+            ->whereIn($user, $orgs->rows(Tenant::id())->whereIn($workspace, Workspaces::ancestorKeys($parent))->select($user))
             ->exists();
     }
 }

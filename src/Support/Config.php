@@ -7,15 +7,12 @@ namespace Ipsocode\Acl\Support;
 use Hypervel\Container\Container;
 use Hypervel\Contracts\Config\Repository;
 use Hypervel\Database\Eloquent\Model;
-use Hypervel\Permission\PermissionRegistrar;
 use Ipsocode\Acl\Exceptions\TenantNotEnabled;
 use Ipsocode\Acl\Exceptions\WorkspaceNotEnabled;
 use ValueError;
 
 class Config
 {
-    public const DEFAULT_USER_PIVOT_KEY = 'user_id';
-
     public const DEFAULT_WORKSPACE_TABLE = 'acl_workspaces';
 
     /**
@@ -123,32 +120,6 @@ class Config
     public static function workspaceParentColumn(): string
     {
         return self::repository()->string('acl.column_names.workspace_parent');
-    }
-
-    /**
-     * Get the column that partitions the permission tables, or null when workspaces are off.
-     */
-    public static function workspaceColumn(): ?string
-    {
-        return self::repository()->nullableString('acl.column_names.workspace_foreign_key', null);
-    }
-
-    /**
-     * Get the org role table's user column: acl.column_names.user_pivot_key, else user_id.
-     */
-    public static function userPivotKey(): string
-    {
-        return self::repository()->nullableString('acl.column_names.user_pivot_key', null) ?? self::DEFAULT_USER_PIVOT_KEY;
-    }
-
-    /**
-     * Get the org role table's team column, which is the permission config's team foreign key.
-     *
-     * It reads the repository, not the registrar, which may be resolving this class while it is built.
-     */
-    public static function teamPivotKey(): string
-    {
-        return self::repository()->string('permission.column_names.team_foreign_key', PermissionRegistrar::DEFAULT_TEAM_FOREIGN_KEY);
     }
 
     /**

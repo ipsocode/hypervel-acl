@@ -129,7 +129,7 @@ class StatusCommand extends Command
     }
 
     /**
-     * Describe what is wrong with the users table the org roles table references.
+     * Describe what is wrong with the users table org roles are assigned to.
      *
      * @return list<string>
      */
@@ -144,7 +144,7 @@ class StatusCommand extends Command
         $user = new $model;
 
         if (! Schema::hasTable($user->getTable())) {
-            return ["The users table {$user->getTable()} does not exist: the org roles table references it, so migrate it first."];
+            return ["The users table {$user->getTable()} does not exist: org roles are assigned to its users, so migrate it first."];
         }
 
         /** @var string $keyName */
@@ -156,6 +156,6 @@ class StatusCommand extends Command
             return [];
         }
 
-        return ["The {$user->getTable()} table uses {$column->value} keys but {$model} generates {$generated->value} keys: the org roles table copies the model's, so give the model the matching HasUuids or HasUlids trait."];
+        return ["The {$user->getTable()} table uses {$column->value} keys but {$model} generates {$generated->value} keys: the permission tables' model key column takes the model's, so give the model the matching HasUuids or HasUlids trait."];
     }
 }

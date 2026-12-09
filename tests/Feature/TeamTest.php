@@ -4,17 +4,13 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Tests\Feature;
 
-use Hypervel\Http\Request;
 use Hypervel\Permission\PermissionRegistrar;
-use Hypervel\Support\Facades\Date;
 use Hypervel\Support\Facades\DB;
-use Ipsocode\Acl\Access\AccessSync;
+use Ipsocode\Acl\Access\TeamRoles;
 use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
-use Ipsocode\Acl\Http\Middleware\ResolveAcl;
 use Ipsocode\Acl\Models\AclTeam;
-use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Tests\TestCase;
-use Symfony\Component\HttpFoundation\Response;
+use Ipsocode\Acl\Workspace;
 use Workbench\App\Models\User;
 use Workbench\Database\Seeders\AclSeeder;
 
@@ -36,16 +32,6 @@ class TeamTest extends TestCase
         return $team;
     }
 
-    /**
-     * @return list<string>
-     */
-    protected function rolesOf(User $user, AclTeam $team): array
-    {
-        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($team);
-
-        return User::find($user->id)->getRoleNames()->sort()->values()->all();
-    }
-
     public function testMembersHoldTheTeamsRoles(): void
     {
         $ops = $this->team('Ops', ['editor']);
@@ -56,7 +42,7 @@ class TeamTest extends TestCase
         $this->assertSame(['editor'], $this->rolesOf($user, $ops));
         $this->assertSame([$user->id], $ops->memberKeys());
 
-        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($ops);
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
 
         $this->assertTrue(User::find($user->id)->can('articles.edit'));
         $this->assertFalse(User::find($user->id)->can('articles.delete'));
@@ -125,7 +111,7 @@ class TeamTest extends TestCase
 
         $this->assertSame(['member'], $this->rolesOf($user, $signup));
 
-        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($signup);
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
 
         $this->assertFalse(User::find($user->id)->can('articles.view'));
     }
@@ -139,27 +125,32 @@ class TeamTest extends TestCase
 
         $this->assertSame(['restricted'], $ops->ownRoleNames());
         $this->assertSame(['restricted'], $this->rolesOf($user, $ops));
-        $this->assertSame([], $this->app->make(AccessSync::class)->rolesFor($this->team('Empty')));
+        $this->assertSame([], $this->app->make(TeamRoles::class)->rolesFor($this->team('Empty')));
     }
 
-    public function testChangingTheTeamsRolesRebuildsItsMembers(): void
+    public function testChangingTheTeamsRolesWritesNoMemberRowAndIsSeenAtOnce(): void
     {
         $ops = $this->team('Ops', ['viewer']);
         $user = User::factory()->create();
 
         $ops->addUser($user);
+
+        $rows = DB::table('model_has_roles')->get()->all();
+
         $ops->syncTeamRoles(['editor']);
 
-        // The member's roles are deleted at once, and built again on their next request.
-        $this->assertSame([], $this->rolesOf($user, $ops));
+        $this->assertEquals($rows, DB::table('model_has_roles')->get()->all());
         $this->assertSame(['editor'], $ops->ownRoleNames());
 
-        $this->nextRequest($user);
-        $this->assertSame(['editor'], $this->rolesOf($user, $ops));
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
+
+        $this->assertTrue(User::find($user->id)->can('articles.edit'));
+        $this->assertFalse(User::find($user->id)->can('articles.view'));
 
         $ops->syncTeamRoles(['restricted']);
-        $this->nextRequest($user);
-        $this->assertSame(['restricted'], $this->rolesOf($user, $ops));
+
+        $this->assertTrue(User::find($user->id)->can('articles.view'));
+        $this->assertFalse(User::find($user->id)->can('articles.delete'));
     }
 
     public function testDeletingATeamReleasesItsMembers(): void
@@ -206,109 +197,46 @@ class TeamTest extends TestCase
         $this->assertSame(0, DB::table('model_has_roles')->count());
     }
 
-    public function testChangingATeamBumpsTheMembershipTimeBeforeTheRolesAreDeleted(): void
-    {
-        $ops = $this->team('Ops', ['viewer']);
-        $ops->addUser(User::factory()->create());
-
-        $statements = [];
-        DB::listen(function ($query) use (&$statements): void {
-            $statements[] = $query->sql;
-        });
-
-        $this->app->make(AccessSync::class)->markChanged($ops);
-
-        $bumped = array_key_first(array_filter($statements, fn (string $sql): bool => str_starts_with($sql, 'update "acl_organizations"')));
-        $deleted = array_key_first(array_filter($statements, fn (string $sql): bool => str_starts_with($sql, 'delete from "model_has_roles"')));
-
-        $this->assertNotNull($bumped);
-        $this->assertNotNull($deleted);
-        $this->assertLessThan($deleted, $bumped);
-    }
-
-    public function testTheSessionRemembersTheSyncSoAnUpToDateMemberIsNotRebuilt(): void
+    public function testARequestRunsNoWriteQuery(): void
     {
         $ops = $this->team('Ops', ['viewer']);
         $user = User::factory()->create();
         $ops->addUser($user);
-
-        $this->nextRequest($user);
-        $synced = session(ResolveAcl::SESSION_KEY);
-
-        $this->assertSame(["{$ops->id}:0"], array_keys($synced['at']));
-
-        $this->nextRequest($user);
-        $this->assertSame($synced, session(ResolveAcl::SESSION_KEY));
-
-        // A change to the team marks the membership; the next request syncs again.
-        $this->travel(1)->seconds();
-        $ops->syncTeamRoles(['editor']);
-        $this->nextRequest($user);
-
-        $this->assertNotSame($synced['at'], session(ResolveAcl::SESSION_KEY)['at']);
-        $this->assertSame(['editor'], $this->rolesOf($user, $ops));
-    }
-
-    public function testARequestWithoutASessionRebuildsOnlyAfterTheMembershipChanged(): void
-    {
-        $ops = $this->team('Ops', ['viewer']);
-        $user = User::factory()->create();
-        $ops->addUser($user);
-
-        $request = function () use ($user): void {
-            $request = Request::create('/');
-            $request->setUserResolver(fn () => $user);
-
-            $this->app->make(ResolveAcl::class)->handle($request, fn (): Response => new Response);
-        };
-
-        $request();
-        $this->assertSame(['viewer'], $this->rolesOf($user, $ops));
 
         $writes = 0;
         DB::listen(function ($query) use (&$writes): void {
             $writes += preg_match('/^(insert|delete|update)/', $query->sql);
         });
 
-        $request();
+        $this->nextRequest($user);
+        $this->nextRequest($user);
+
         $this->assertSame(0, $writes);
-
-        $this->travel(1)->seconds();
-        $ops->syncTeamRoles(['editor']);
-        $request();
-
-        $this->assertSame(['editor'], $this->rolesOf($user, $ops));
+        $this->assertSame(Workspace::HOME, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
     }
 
-    public function testReAddingAMemberMakesASyncRecordedBeforeStale(): void
+    public function testAnUnrelatedRoleAndPermissionSurviveEveryTeamChange(): void
     {
-        $ops = AclTeam::create(['name' => 'Ops']);
+        $ops = $this->team('Ops', ['viewer']);
+        $other = $this->team('Other', ['editor']);
         $user = User::factory()->create();
-        $sync = $this->app->make(AccessSync::class);
-
         $ops->addUser($user);
+
+        $registrar = $this->app->make(PermissionRegistrar::class);
+        $registrar->setPermissionsTeamId(Workspace::HOME);
+        $user->assignRole('member');
+        $user->givePermissionTo('articles.delete');
+
+        $ops->syncTeamRoles(['restricted']);
         $ops->removeUser($user);
-        $synced = Date::now()->format(Teams::DATE_FORMAT);
+        $other->addUser($user);
+        $other->removeUser($user);
 
-        $this->travel(1)->seconds();
-        $ops->addUser($user);
+        $registrar->setPermissionsTeamId(Workspace::HOME);
+        $fresh = User::find($user->id);
 
-        $changed = DB::table(Teams::ORGANIZATIONS_TABLE)->where(Teams::userPivotKey(), $user->getKey())->value('updated_at');
-
-        $this->assertNotNull($changed);
-        $this->assertTrue($sync->isStale($synced, $changed));
-    }
-
-    public function testEqualTimestampsCountAsStale(): void
-    {
-        $sync = $this->app->make(AccessSync::class);
-
-        $this->assertTrue($sync->isStale('2026-10-30 10:00:00.500', '2026-10-30 10:00:00.500'));
-        $this->assertTrue($sync->isStale('2026-10-30 10:00:00.400', '2026-10-30 10:00:00.500'));
-        $this->assertFalse($sync->isStale('2026-10-30 10:00:00.600', '2026-10-30 10:00:00.500'));
-        $this->assertTrue($sync->isStale(null, '2026-10-30 10:00:00.500'));
-        $this->assertTrue($sync->isStale(null, null));
-        $this->assertFalse($sync->isStale('2026-10-30 10:00:00.500', null));
+        $this->assertTrue($fresh->hasRole('member'));
+        $this->assertTrue($fresh->hasDirectPermission('articles.delete'));
     }
 
     public function testATeamWithoutRolesStillHasItsMembers(): void
@@ -334,6 +262,6 @@ class TeamTest extends TestCase
         $leaving->delete();
         $sales->delete();
 
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->count());
+        $this->assertSame(0, DB::table('model_has_roles')->count());
     }
 }

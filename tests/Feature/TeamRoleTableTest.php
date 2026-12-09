@@ -14,6 +14,7 @@ use Ipsocode\Acl\Models\Role;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Tests\Fixtures\AppTeam;
 use Ipsocode\Acl\Tests\TestCase;
+use Ipsocode\Acl\Workspace;
 use Workbench\App\Models\User;
 use Workbench\Database\Seeders\AclSeeder;
 
@@ -27,8 +28,8 @@ class TeamRoleTableTest extends TestCase
     protected function teamRoleNames(AclTeam $team): array
     {
         return DB::table(Teams::TEAM_ROLE_TABLE)
-            ->join('roles', 'roles.id', '=', Teams::TEAM_ROLE_TABLE . '.role_id')
-            ->where(Teams::TEAM_ROLE_TABLE . '.' . Teams::teamPivotKey(), $team->getKey())
+            ->join('roles', 'roles.id', '=', Teams::TEAM_ROLE_TABLE . '.' . Teams::TEAM_ROLE_ROLE)
+            ->where(Teams::TEAM_ROLE_TABLE . '.' . Teams::TEAM_ROLE_TEAM, $team->getKey())
             ->orderBy('roles.name')
             ->pluck('roles.name')
             ->all();
@@ -90,9 +91,10 @@ class TeamRoleTableTest extends TestCase
         $this->assertSame(['viewer'], $this->teamRoleNames($ops));
         $this->assertSame(['viewer'], $ops->ownRoleNames());
 
-        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($ops);
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
 
-        $this->assertSame(['viewer'], User::find($user->id)->getRoleNames()->all());
+        $this->assertTrue(User::find($user->id)->can('articles.view'));
+        $this->assertFalse(User::find($user->id)->can('articles.edit'));
     }
 
     public function testDeletingATeamDeletesItsRoleRows(): void

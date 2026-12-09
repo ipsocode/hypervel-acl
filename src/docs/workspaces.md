@@ -11,26 +11,23 @@
 <a name="introduction"></a>
 ## Introduction
 
-Workspaces let a team's roles apply in a part of your organization, such as a region or a branch. Each workspace is a [permission partition](https://hypervel.org/docs/permission#row-partitioning): the same user can hold different roles in each one. A user holds an org role, a team in a workspace, and may hold several as long as their workspaces do not reference each other.
+Workspaces let a team's roles apply in a part of your organization, such as a region or a branch. Each workspace is the framework's [team](https://hypervel.org/docs/permission#teams): the same user can hold different org roles in each one. A user holds an org role, a team in a workspace, and may hold several as long as their workspaces do not reference each other.
 
 Workspaces are optional. With `acl.workspace` off, nothing described here exists.
 
 <a name="configuration"></a>
 ## Configuration
 
-Set `acl.workspace` to `true` and, if you want another name than `workspace_id`, set the partition column in `acl.column_names.workspace_foreign_key`. Run `php artisan acl:setup` to generate the migration that adds the column to the permission tables and to the `acl_organizations` table; it puts the column first in their keys and gives existing rows the home workspace. This is also the path for an application migrated with workspaces off: after you set `acl.workspace`, run `acl:setup` and `migrate`, and the org roles table is rebuilt to be keyed by workspace, team and user, so a user may hold a role in each workspace. The same run adds an index on the team column of `acl_organizations`, whose primary key now leads with the workspace, so that team role changes and member lookups do not scan the table.
+Set `acl.workspace` to `true`, and set `permission.teams` to `true` and `permission.models.team` to the workspace model (`Ipsocode\Acl\Models\AclWorkspace`, or your own), or to `null` for flat workspaces. The team column of `model_has_roles`, `permission.column_names.team_foreign_key`, then holds a workspace's key. `acl.models.team` is the package's own team model, `Ipsocode\Acl\Models\AclTeam`, unless you name yours.
 
 Workspaces are flat by default: your application identifies them itself, and an org role applies only in its own workspace. To arrange them as a tree, set `acl.models.workspace` to `Ipsocode\Acl\Models\AclWorkspace`, or to your own model with a parent column (`parent_id`, or the name in `acl.column_names.workspace_parent`). An org role then also applies in every workspace beneath its own.
 
-Org roles are kept in the `acl_organizations` table, one row for each user, team and workspace. With workspaces off, every row is in the home workspace, and a user holds one.
-
-> [!WARNING]
-> The `acl:setup` migration rebuilds primary keys for MySQL, MariaDB and PostgreSQL. SQLite cannot drop a primary key, so create its permission tables partitioned from the start.
+An org role is one assignment of the team's role in `model_has_roles`, with the workspace as its team key. With workspaces off, every org role is held in the home workspace, and a user holds one.
 
 <a name="the-home-workspace-and-globals-team"></a>
 ## The Home Workspace and Globals Team
 
-Workspace `0` is the home workspace, the default when none is set. Every team's own roles are stored there, and any member may act in it.
+Workspace `0` is the home workspace, the default when none is set. An org role held there covers every workspace.
 
 Each tenant has a `Globals` team, created the first time a team is. With workspaces on, a team that inherits no other team inherits `Globals`, so the roles you give it are held by everyone in the tenant. Use `Teams::globals()` to get it.
 
@@ -44,23 +41,23 @@ $ops->removeUser($user, $north->id);
 $ops->removeUser($user, [$north->id, $south->id]);
 ```
 
-`removeUser` takes a workspace key, a list of them, or none for every org role the team holds. It removes them, and takes the member's roles away, in one transaction.
+`removeUser` takes a workspace key, a list of them, or none for every org role the team holds. It removes those assignments in one transaction.
 
 A user may hold several org roles, in any teams, but not in workspaces that reference each other: the same workspace, one above or beneath the other, or the home workspace together with any other. Before the org role is written, the `OrgRoleAdding` event is dispatched and the package refuses a conflict with a `UserAlreadyInTeam` exception. Adding the same team in the same workspace again changes nothing.
 
-Moving or deleting a workspace marks the teams holding org roles around it as changed. Their members' roles are removed in every workspace at once and rebuilt the next time each member acts there.
+Moving a workspace changes which workspaces an org role covers, and writes nothing. Deleting one removes the org roles and other assignments held in it, and the roles that belong to it alone.
 
 <a name="the-current-workspace"></a>
 ## The Current Workspace
 
-The `ResolveAcl` middleware sets the workspace first, then acts as the team of the org role that covers it. It uses the workspace the request names in the `X-Workspace` header or a `workspace` route parameter, which is kept in the session as the user's selection; else the selection; else the workspace of the user's only org role; else the home workspace. A workspace none of the user's org roles covers is refused with a 403, and a stale selection is forgotten when that happens. Bind your own `Ipsocode\Acl\Contracts\WorkspaceResolver` to read it from elsewhere.
+The `ResolveAcl` middleware sets the workspace first, then acts with the org role that covers it, setting the permissions team to the workspace that org role is held in. It uses the workspace the request names in the `X-Workspace` header or a `workspace` route parameter, which is kept in the session as the user's selection; else the selection; else the workspace of the user's only org role; else the home workspace. A workspace none of the user's org roles covers is refused with a 403, and a stale selection is forgotten when that happens. Bind your own `Ipsocode\Acl\Contracts\WorkspaceResolver` to read it from elsewhere.
 
-Outside a request, use `Workspace::run($id, fn () => ...)`, or pass `--workspace` to an Artisan command.
+Outside a request, use `Workspace::run($id, fn () => ...)` and set the permissions team, or pass `--workspace` to an Artisan command, which sets both.
 
 <a name="seeding-roles"></a>
 ## Seeding Roles
 
-Roles are the same in every workspace, but each workspace holds its own copy. With a workspace model, your `AclSeeder` seeds the home workspace and every workspace; run it again after adding one. Without a model, it seeds the current workspace, so run it inside `Workspace::run()` for each.
+Roles and permissions are seeded once, whatever the number of workspaces: every team may hold them.
 
 <a name="workspaces-in-the-api"></a>
 ## Workspaces in the API

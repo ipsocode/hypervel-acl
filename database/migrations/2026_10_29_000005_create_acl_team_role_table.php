@@ -5,7 +5,6 @@ declare(strict_types=1);
 use Hypervel\Database\Migrations\Migration;
 use Hypervel\Database\Schema\Blueprint;
 use Hypervel\Permission\Models\Role;
-use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\Schema;
 use Ipsocode\Acl\Support\Config;
 use Ipsocode\Acl\Support\KeyType;
@@ -15,8 +14,8 @@ return new class extends Migration {
     /**
      * Run the migrations.
      *
-     * The roles each team holds itself: a row per team and role. A member holds the roles of the
-     * team and of the teams it inherits, which the roles' own rows for the member record.
+     * The roles each team holds itself: a row per team and role. A team's own role carries the
+     * permissions of these and of the roles of the teams it inherits.
      */
     public function up(): void
     {
@@ -25,8 +24,8 @@ return new class extends Migration {
         /** @var Role $role */
         $role = new $roleModel;
         $team = new $teamModel;
-        $pivotTeam = Teams::teamPivotKey();
-        $pivotRole = app(PermissionRegistrar::class)->pivotRole;
+        $pivotTeam = Teams::TEAM_ROLE_TEAM;
+        $pivotRole = Teams::TEAM_ROLE_ROLE;
 
         Schema::create(Teams::TEAM_ROLE_TABLE, function (Blueprint $table) use ($teamModel, $team, $role, $roleModel, $pivotTeam, $pivotRole): void {
             (Teams::usesPackageModel() ? KeyType::forMigration() : KeyType::fromModel($teamModel))->reference($table, $pivotTeam);

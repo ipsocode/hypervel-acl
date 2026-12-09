@@ -13,6 +13,7 @@ use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Tests\Fixtures\AppTeam;
 use Ipsocode\Acl\Tests\Fixtures\AppWorkspace;
 use Ipsocode\Acl\Tests\TestCase;
+use Ipsocode\Acl\Workspace;
 use RuntimeException;
 use Workbench\App\Models\User;
 
@@ -102,7 +103,7 @@ class TeamStubsTest extends TestCase
         $this->stub('add_tenant_column')->up();
         $this->stub('add_tenant_column')->down();
 
-        foreach (['roles', 'permissions', 'model_has_roles', 'model_has_permissions', 'role_has_permissions', 'app_teams', Teams::ORGANIZATIONS_TABLE] as $table) {
+        foreach (['roles', 'permissions', 'model_has_roles', 'model_has_permissions', 'role_has_permissions', 'app_teams'] as $table) {
             $this->assertTrue(Schema::hasColumn($table, 'tenant'), $table);
         }
     }
@@ -113,7 +114,7 @@ class TeamStubsTest extends TestCase
 
         $this->stub('add_tenant_column')->up();
 
-        foreach (['roles', 'permissions', 'app_teams', Teams::ORGANIZATIONS_TABLE] as $table) {
+        foreach (['roles', 'permissions', 'app_teams'] as $table) {
             $this->assertFalse($this->nullable($table, 'tenant'), $table);
         }
 
@@ -157,8 +158,6 @@ class TeamStubsTest extends TestCase
     public function testEnablingTenantsOnAnExistingInstallLetsMembersBeAddedAndResolved(): void
     {
         config(['acl.tenant' => true, 'acl.column_names.tenant_foreign_key' => 'tenant']);
-        $this->assertFalse(Schema::hasColumn(Teams::ORGANIZATIONS_TABLE, 'tenant'));
-
         $this->stub('add_tenant_column')->up();
         $this->stub('lead_tenant_unique_keys')->up();
 
@@ -166,13 +165,11 @@ class TeamStubsTest extends TestCase
         $user = User::factory()->create();
         $team->addUser($user);
 
-        $this->assertSame('acme', DB::table(Teams::ORGANIZATIONS_TABLE)->value('tenant'));
-
         // The users table of this install has no tenant column, so the request's user carries its tenant in memory.
         $user->setAttribute('tenant', 'acme');
 
         $this->nextRequest($user);
-        $this->assertSame($team->getKey(), $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
+        $this->assertSame(Workspace::HOME, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
     }
 
     public function testTheUniqueKeyStubLeadsTheKeysOfAnInstallThatRanTheOldTenantStub(): void
@@ -180,7 +177,7 @@ class TeamStubsTest extends TestCase
         config(['acl.tenant' => true, 'acl.column_names.tenant_foreign_key' => 'tenant']);
 
         // The state the earlier add_tenant_column left: the column, with the old keys.
-        foreach (['roles', 'permissions', Teams::ORGANIZATIONS_TABLE] as $table) {
+        foreach (['roles', 'permissions'] as $table) {
             Schema::table($table, fn (Blueprint $blueprint) => $blueprint->string('tenant')->nullable());
         }
 
@@ -188,7 +185,7 @@ class TeamStubsTest extends TestCase
         $this->stub('lead_tenant_unique_keys')->up();
         $this->stub('lead_tenant_unique_keys')->down();
 
-        foreach (['roles' => 'guard_name', 'permissions' => 'guard_name', Teams::ORGANIZATIONS_TABLE => Teams::userPivotKey()] as $table => $column) {
+        foreach (['roles' => 'guard_name', 'permissions' => 'guard_name'] as $table => $column) {
             $unique = array_values(array_filter(Schema::getIndexes($table), fn (array $index) => $index['unique'] && ! $index['primary'] && in_array($column, $index['columns'], true)));
 
             $this->assertCount(1, $unique, $table);

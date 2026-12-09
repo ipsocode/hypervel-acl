@@ -4,15 +4,17 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Tests\Feature;
 
+use Hypervel\Database\Eloquent\Model;
 use Hypervel\Database\QueryException;
 use Hypervel\Http\Request;
+use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Permission\Support\Config;
 use Hypervel\Support\Facades\DB;
 use Hypervel\Testbench\Attributes\WithConfig;
-use Ipsocode\Acl\Access\AccessSync;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Models\AclWorkspace;
-use Ipsocode\Acl\Support\Teams;
+use Ipsocode\Acl\Models\Role;
 use Ipsocode\Acl\Tests\Fixtures\AppWorkspace;
 use Ipsocode\Acl\Tests\WorkspaceTestCase;
 use Ipsocode\Acl\Workspaces\Reach;
@@ -124,13 +126,13 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $user = User::factory()->create();
 
         $this->postJson("acl/teams/{$ops->id}/users", ['user_id' => $user->id, 'workspace' => $this->north->id])->assertCreated();
-        $this->assertSame(1, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertSame(1, $this->orgRoles($user)->count());
 
         // The workspace chain rule is a validation error.
         $this->postJson("acl/teams/{$ops->id}/users", ['user_id' => $user->id, 'workspace' => $this->branch->id])->assertUnprocessable();
 
         $this->deleteJson("acl/teams/{$ops->id}/users/{$user->id}?workspace={$this->north->id}")->assertNoContent();
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertSame(0, $this->orgRoles($user)->count());
     }
 
     public function testTheReachIsTheWorkspaceTheRequestActsInAndBeneath(): void
@@ -155,13 +157,13 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $user = User::factory()->create();
 
         $this->withHeader('X-Workspace', (string) $this->north->id)->postJson("acl/teams/{$ops->id}/users", ['user_id' => $user->id])->assertCreated();
-        $this->assertSame($this->north->id, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->value('workspace_id'));
+        $this->assertSame($this->north->id, $this->orgRoles($user)->value('model_has_roles.team_id'));
 
         $other = User::factory()->create();
         $this->withHeader('X-Workspace', (string) $this->north->id)->postJson("acl/teams/{$ops->id}/users", ['user_id' => $other->id, 'workspace' => $this->elsewhere->id])->assertUnprocessable();
         $this->withHeader('X-Workspace', (string) $this->north->id)->postJson("acl/teams/{$ops->id}/users", ['user_id' => $other->id, 'workspace' => 0])->assertUnprocessable();
         $this->postJson("acl/teams/{$ops->id}/users", ['user_id' => $other->id, 'workspace' => 9999])->assertUnprocessable();
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $other->id)->count());
+        $this->assertSame(0, $this->orgRoles($other)->count());
     }
 
     public function testOnlyTheHomeWorkspaceCreatesOrMovesAWorkspaceToTheTop(): void
@@ -188,16 +190,22 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $this->assertSame([$this->north->id, $this->corporate->id], cache()->get(Reach::CACHE_KEY_PREFIX . $this->north->id)['ancestors']);
     }
 
-    public function testADeleteThatFailsKeepsTheWorkspacesRoles(): void
+    public function testADeleteThatFailsKeepsTheWorkspacesAssignmentsAndRoles(): void
     {
-        $roles = DB::table(Config::rolesTable())->where('workspace_id', $this->north->id)->count();
-        $this->assertGreaterThan(0, $roles);
+        $user = User::factory()->create();
+        $this->admins->addUser($user, $this->north->id);
+
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($this->north->id);
+        Role::create(['name' => 'local', 'team_id' => $this->north->id]);
+        $assignments = DB::table(Config::modelHasRolesTable())->where('team_id', $this->north->id)->count();
+        $this->assertGreaterThan(0, $assignments);
 
         try {
             $this->north->delete();
             $this->fail('The workspace has others beneath it.');
         } catch (QueryException) {
-            $this->assertSame($roles, DB::table(Config::rolesTable())->where('workspace_id', $this->north->id)->count());
+            $this->assertSame($assignments, DB::table(Config::modelHasRolesTable())->where('team_id', $this->north->id)->count());
+            $this->assertTrue(Role::query()->where('name', 'local')->exists());
         }
     }
 
@@ -222,13 +230,13 @@ class WorkspaceHttpTest extends WorkspaceTestCase
 
         $north->deleteJson("acl/teams/{$ops->id}/users/{$inSouth->id}?workspace={$south->id}")->assertUnprocessable();
         $north->deleteJson("acl/teams/{$ops->id}/users/{$inSouth->id}")->assertNoContent();
-        $this->assertSame(1, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $inSouth->id)->count());
+        $this->assertSame(1, $this->orgRoles($inSouth)->count());
 
         $north->deleteJson("acl/teams/{$ops->id}/users/{$inNorth->id}")->assertNoContent();
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $inNorth->id)->count());
+        $this->assertSame(0, $this->orgRoles($inNorth)->count());
     }
 
-    public function testRemovingAMemberBelowHomeReleasesTheirRolesOnceInOneTransaction(): void
+    public function testRemovingAMemberBelowHomeReleasesEachOrgRoleInTheReach(): void
     {
         $ops = AclTeam::create(['name' => 'Ops']);
         $ops->syncTeamRoles(['manager']);
@@ -243,29 +251,40 @@ class WorkspaceHttpTest extends WorkspaceTestCase
 
         $deletes = array_filter(DB::getQueryLog(), fn (array $query): bool => str_starts_with($query['query'], 'delete from') && str_contains($query['query'], Config::modelHasRolesTable()));
 
-        $this->assertCount(1, $deletes);
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertCount(2, $deletes);
+        $this->assertSame(0, $this->orgRoles($user)->count());
     }
 
     public function testAFailedReleaseLeavesTheOrgRolesInPlace(): void
     {
         $ops = AclTeam::create(['name' => 'Ops']);
+        $south = AclWorkspace::create(['name' => 'South', 'parent_id' => $this->north->id]);
         $user = User::factory()->create();
         $ops->addUser($user, $this->branch->id);
+        $ops->addUser($user, $south->id);
 
         $failure = new RuntimeException('The connection was lost.');
-        $sync = m::mock(AccessSync::class);
-        $sync->shouldReceive('releaseMember')->once()->andThrow($failure);
-        $this->app->instance(AccessSync::class, $sync);
+        $real = $this->app->make(OrgRoles::class);
+        $calls = 0;
+
+        $orgs = m::mock(OrgRoles::class, [$this->app->make(PermissionRegistrar::class)])->makePartial();
+        $orgs->shouldReceive('remove')->andReturnUsing(function (Model $user, array $roles, int|string $workspace) use ($real, $failure, &$calls): void {
+            if (++$calls === 2) {
+                throw $failure;
+            }
+
+            $real->remove($user, $roles, $workspace);
+        });
+        $this->app->instance(OrgRoles::class, $orgs);
 
         try {
-            $ops->removeUser($user, [$this->branch->id]);
+            $ops->removeUser($user);
             $this->fail('The release should have failed.');
         } catch (RuntimeException $thrown) {
             $this->assertSame($failure, $thrown);
         }
 
-        $this->assertSame(1, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertSame(2, $this->orgRoles($user)->count());
     }
 
     public function testAWorkspaceKeyMustBeOneKey(): void
@@ -327,7 +346,7 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $ops->addUser($user, $this->north->id);
 
         $this->deleteJson("acl/teams/{$ops->id}/users/{$user->id}")->assertNoContent();
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertSame(0, $this->orgRoles($user)->count());
     }
 
     public function testAnEmptyWorkspaceHeaderForgetsTheSelection(): void

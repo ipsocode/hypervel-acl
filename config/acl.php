@@ -5,26 +5,26 @@ declare(strict_types=1);
 return [
     /*
     |--------------------------------------------------------------------------
-    | Teams
+    | Models
     |--------------------------------------------------------------------------
     |
-    | Teams are the framework's own: set permission.teams to true and name the
-    | model in permission.models.team, either the package's Ipsocode\Acl\Models\AclTeam
-    | (whose table is "acl_teams") or your own that uses
-    | Ipsocode\Acl\Concerns\IsTeam. A team holds the roles of the team whose key
-    | its "column_names.teams_inherit_key" column holds, another row of the same table.
-    | An interactive "acl:*" command offers to publish the permission config and turn
-    | its teams on.
-    */
-
-    /*
+    | "team" is the model of a team: the package's Ipsocode\Acl\Models\AclTeam
+    | (whose table is "acl_teams") or your own that uses Ipsocode\Acl\Concerns\IsTeam.
+    | A team holds the roles of the team whose key its "column_names.teams_inherit_key"
+    | column holds, another row of the same table. A user holds a team in a workspace,
+    | which hypervel/permission calls its team: set permission.teams to true and
+    | name the workspace model in permission.models.team, or leave it null for flat
+    | workspaces. An interactive "acl:*" command offers to publish the permission
+    | config and turn its teams on.
+    |
     | "workspace" is the model of the workspace tree, used when "workspace" below is
     | true: either the package's Ipsocode\Acl\Models\AclWorkspace or your own with a
     | parent column. Leave it null for flat workspaces the application identifies itself.
+    |
     */
 
     'models' => [
-        'team' => config('permission.models.team'),
+        'team' => Ipsocode\Acl\Models\AclTeam::class,
         'workspace' => null,
     ],
 
@@ -47,28 +47,23 @@ return [
     | Column Names
     |--------------------------------------------------------------------------
     |
-    | "workspace_foreign_key" is the column that partitions hypervel/permission's tables when
-    | "workspace" below is true; workspace 0 is the home workspace. "workspace_parent"
-    | is the column of the workspace model that holds the workspace it is beneath.
+    | "workspace_parent" is the column of the workspace model that holds the workspace
+    | it is beneath.
     | "teams_inherit_key" is the column of the team table that holds the key of the
     | team whose roles a team inherits. The package's team migration creates it under
     | this name, so set it before migrating and keep it the same afterwards.
-    | "user_pivot_key" is the user column of the acl_organizations table; leave it null
-    | for "user_id". Its team column is permission.column_names.team_foreign_key.
     | "tenant_foreign_key" is the column of the team table that holds the tenant a team
     | belongs to; leave it null for a single tenant. A user is in one team per tenant.
     |
     */
 
     'column_names' => [
-        'workspace_foreign_key' => 'workspace_id',
         'workspace_parent' => 'parent_id',
         'teams_inherit_key' => 'inherit_id',
-        'user_pivot_key' => null,
         'tenant_foreign_key' => null,
     ],
 
-    // Partition the permission tables by workspace, with a Globals team per tenant.
+    // Hold a team in a workspace, with a Globals team per tenant.
     'workspace' => false,
     'tenant' => false,
 

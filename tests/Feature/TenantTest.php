@@ -19,6 +19,7 @@ use Ipsocode\Acl\Models\Role;
 use Ipsocode\Acl\Permission\TenantPermissionRegistrar;
 use Ipsocode\Acl\Tenant;
 use Ipsocode\Acl\Tests\TestCase;
+use Ipsocode\Acl\Workspace;
 use LogicException;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\Response;
@@ -78,8 +79,8 @@ class TenantTest extends TestCase
      */
     protected function can(User $user, AclTeam $team, string $permission): bool
     {
-        return Tenant::run($team->tenant(), function () use ($user, $team, $permission): bool {
-            $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($team);
+        return Tenant::run($team->tenant(), function () use ($user, $permission): bool {
+            $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
 
             return User::find($user->id)->can($permission);
         });
@@ -93,7 +94,7 @@ class TenantTest extends TestCase
         $lead = AclTeam::create(['name' => 'Lead', 'tenant' => 'acme']);
         AclTeam::create(['name' => 'Other lead', 'tenant' => 'other', 'inherit_id' => $lead->id]);
 
-        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($team);
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
 
         try {
             Tenant::run('acme', fn () => $this->app->make(TeamController::class)->destroy($lead->id));
@@ -325,7 +326,7 @@ class TenantTest extends TestCase
         $this->postJson('acl/teams', ['name' => 'Bad', 'inherit_id' => $foreign->id])->assertUnprocessable();
     }
 
-    public function testUpdatingATeamLooksUpTheCurrentTeamOnce(): void
+    public function testUpdatingATeamNeedsNoLookupOfTheCurrentTeam(): void
     {
         $this->seedTenants('acme');
 
@@ -344,8 +345,8 @@ class TenantTest extends TestCase
 
         $this->putJson("acl/teams/{$ops->id}", ['name' => 'Operations'])->assertOk()->assertJsonPath('data.tenant', 'acme');
 
-        // The form request reads it once to validate; the controller takes the tenant from the request.
-        $this->assertSame(1, $lookups);
+        // The form request and the controller take the tenant from the request, not from a team.
+        $this->assertSame(0, $lookups);
     }
 
     public function testTheSameCatalogCanBeSeededForEveryTenant(): void

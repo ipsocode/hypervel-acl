@@ -7,6 +7,7 @@ namespace Ipsocode\Acl\Tests\Feature;
 use Hypervel\Permission\PermissionRegistrar;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Tests\TestCase;
+use Ipsocode\Acl\Workspace;
 use LogicException;
 use Workbench\App\Models\User;
 use Workbench\Database\Seeders\AclSeeder;
@@ -18,12 +19,12 @@ class FactoryTest extends TestCase
         (new AclSeeder)->run();
     }
 
-    public function testRoleAssignsDirectlyUnderTheTeam(): void
+    public function testRoleAssignsDirectlyInTheCurrentWorkspace(): void
     {
         $team = AclTeam::create(['name' => 'Ops']);
         $user = User::factory()->inTeam($team)->role('viewer')->create();
 
-        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($team);
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
 
         $this->assertTrue(User::find($user->id)->hasRole('viewer'));
     }
@@ -63,7 +64,7 @@ class FactoryTest extends TestCase
 
         $this->assertSame([$member->id], $team->memberKeys());
 
-        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($team);
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
         $this->assertTrue(User::find($viewer->id)->hasRole('viewer'));
     }
 

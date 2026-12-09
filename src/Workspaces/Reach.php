@@ -8,10 +8,10 @@ use Closure;
 use Hypervel\Contracts\Cache\Repository as CacheRepository;
 use Hypervel\Database\Eloquent\Builder;
 use Hypervel\Database\Eloquent\Model;
+use Hypervel\Database\Eloquent\Relations\Relation;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Permission\Support\Config;
 use Hypervel\Support\Facades\DB;
-use Ipsocode\Acl\Access\AccessSync;
 use Ipsocode\Acl\Models\AclWorkspace;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Support\Workspaces;
@@ -26,7 +26,7 @@ class Reach
 {
     public const CACHE_KEY_PREFIX = 'acl:workspace-entry:';
 
-    public function __construct(protected CacheRepository $cache, protected AccessSync $sync, protected PermissionRegistrar $registrar)
+    public function __construct(protected CacheRepository $cache, protected PermissionRegistrar $registrar)
     {
     }
 
@@ -80,7 +80,12 @@ class Reach
     public function beneath(int|string $workspace): array
     {
         if ((string) $workspace === (string) Workspace::HOME) {
-            return Workspaces::partitions();
+            $query = Workspaces::query();
+
+            /** @var string $keyName */
+            $keyName = $query->getModel()->getKeyName();
+
+            return [Workspace::HOME, ...array_values($query->pluck($keyName)->all())];
         }
 
         return [$workspace, ...Workspaces::descendantKeys([$workspace])];
@@ -99,28 +104,17 @@ class Reach
     }
 
     /**
-     * Forget the cached ancestors of a workspace and of the ones beneath it after it moved, and
-     * mark the teams holding org roles around it as changed: their members' roles there are stale.
+     * Forget the cached ancestors of a workspace and of the ones beneath it after it moved.
      *
      * @param AclWorkspace $workspace
      */
     public function workspaceChanged(Model $workspace): void
     {
-        $column = Workspaces::parentColumn();
-        $keys = [
-            ...Workspaces::ancestorKeys($workspace->getKey()),
-            ...($workspace->getAttribute($column) === null ? [] : Workspaces::ancestorKeys($workspace->getAttribute($column))),
-            ...($workspace->getOriginal($column) === null ? [] : Workspaces::ancestorKeys($workspace->getOriginal($column))),
-        ];
-
         $this->forget([$workspace->getKey(), ...Workspaces::descendantKeys([$workspace->getKey()])]);
-
-        $this->affect(array_values(array_unique($keys)));
     }
 
     /**
-     * Mark the teams holding org roles around a workspace about to be deleted as changed, and
-     * delete its org roles, roles, permissions and assignments, and forget what was cached for them.
+     * Delete the org roles, other assignments and own roles of a workspace about to be deleted, and forget what was cached for it.
      *
      * Run it inside the delete's transaction: the workspace may still refuse to go.
      *
@@ -128,20 +122,36 @@ class Reach
      */
     public function workspaceRemoved(Model $workspace): void
     {
-        $column = Workspaces::column();
-
-        $this->affect(Workspaces::ancestorKeys($workspace->getKey()));
-
         $this->forget([$workspace->getKey()]);
 
-        // The assignments go first, as raw rows are not cascaded to by the roles' deletion on every database.
-        foreach ([Teams::ORGANIZATIONS_TABLE, Config::modelHasRolesTable(), Config::modelHasPermissionsTable(), Config::roleHasPermissionsTable(), Config::rolesTable(), Config::permissionsTable()] as $table) {
-            DB::table($table)->where($column, $workspace->getKey())->delete();
+        $key = $workspace->getKey();
+        $roles = Config::modelHasRolesTable();
+        $permissions = Config::modelHasPermissionsTable();
+
+        $holders = DB::table($roles)->where(Config::teamForeignKey(), $key)->select('model_type', Config::morphKey())
+            ->union(DB::table($permissions)->where(Config::teamForeignKey(), $key)->select('model_type', Config::morphKey()))
+            ->get();
+
+        $previous = $this->registrar->getPermissionsTeamId();
+
+        $this->registrar->setPermissionsTeamId($key);
+
+        try {
+            foreach ($holders as $holder) {
+                /** @var class-string<Model> $type */
+                $type = Relation::getMorphedModel($holder->model_type) ?? $holder->model_type;
+
+                $model = $type::query()->find($holder->{Config::morphKey()});
+
+                // The org roles go through removeRole(), so the framework drops its cached assignments of the user.
+                $model?->syncRoles([]); // @phpstan-ignore method.notFound (a holder of assignments uses HasRoles)
+                $model?->syncPermissions([]); // @phpstan-ignore method.notFound (a holder of assignments uses HasPermissions)
+            }
+        } finally {
+            $this->registrar->setPermissionsTeamId($previous);
         }
 
-        $tenant = Teams::tenantColumn();
-
-        $this->afterCommit(fn () => Tenant::run($tenant === null ? null : $workspace->getAttribute($tenant), fn () => Workspace::run($workspace->getKey(), fn () => $this->registrar->forgetCachedPermissions())));
+        $this->registrar->getRoleClass()::query()->where($this->registrar->teamsKey, $key)->get()->each->delete();
     }
 
     /**
@@ -203,17 +213,5 @@ class Reach
         $callback();
 
         DB::afterCommit($callback);
-    }
-
-    /**
-     * Mark the teams holding an org role in any of the workspaces as changed.
-     *
-     * @param list<int|string> $workspaces
-     */
-    protected function affect(array $workspaces): void
-    {
-        $teams = DB::table(Teams::ORGANIZATIONS_TABLE)->whereIn(Workspaces::column(), $workspaces)->distinct()->pluck(Teams::teamPivotKey())->all();
-
-        $this->sync->markChangedMany(Teams::query()->withoutGlobalScope(Teams::TENANT_SCOPE)->whereKey($teams)->get());
     }
 }

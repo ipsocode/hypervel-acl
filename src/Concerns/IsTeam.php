@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Concerns;
 
 use Hypervel\Database\Eloquent\Model;
+use Hypervel\Permission\Support\Config as PermissionConfig;
 use Hypervel\Support\Arr;
-use Hypervel\Support\Facades\Date;
 use Hypervel\Support\Facades\DB;
-use Ipsocode\Acl\Access\AccessSync;
+use Ipsocode\Acl\Access\OrgRoles;
+use Ipsocode\Acl\Access\TeamChains;
 use Ipsocode\Acl\Access\TeamRoles;
 use Ipsocode\Acl\Contracts\Team;
 use Ipsocode\Acl\Events\OrgRoleAdding;
@@ -26,8 +27,8 @@ use Ipsocode\Acl\Workspace;
 trait IsTeam
 {
     /**
-     * Keep the cached chains and dependents right as teams are added, moved and deleted, mark a
-     * moved team's memberships and those below it changed, and release a deleted team's members.
+     * Keep the cached chains and dependents right as teams are added, moved and deleted, rewrite
+     * the role of a moved team and of those below it, and delete a deleted team's roles.
      */
     public static function bootIsTeam(): void
     {
@@ -43,10 +44,10 @@ trait IsTeam
         static::created(static function (self $team): void {
             $parent = $team->getAttribute(Config::teamsInheritKey());
 
-            app(AccessSync::class)->forgetDependentsAbove($parent);
+            app(TeamChains::class)->forgetDependentsAbove($parent);
 
             DB::afterCommit(static function () use ($team, $parent): void {
-                app(AccessSync::class)->forgetDependentsAbove($parent);
+                app(TeamChains::class)->forgetDependentsAbove($parent);
 
                 // A team that inherits a team has its permissions from the start.
                 if ($parent !== null) {
@@ -56,10 +57,9 @@ trait IsTeam
         });
 
         static::deleting(static function (self $team): void {
-            $sync = app(AccessSync::class);
+            $sync = app(TeamChains::class);
 
             app(TeamRoles::class)->purge($team);
-            $sync->purge($team);
             $sync->forgetChains($team);
             $sync->forgetDependentsAbove($team->getAttribute(Config::teamsInheritKey()));
         });
@@ -76,7 +76,7 @@ trait IsTeam
             $parent = $team->getAttribute($column);
 
             $forget = static function () use ($team, $previous, $parent): void {
-                $sync = app(AccessSync::class);
+                $sync = app(TeamChains::class);
 
                 $sync->forgetChains($team);
                 $sync->forgetDependentsAbove($previous);
@@ -88,7 +88,6 @@ trait IsTeam
 
             DB::afterCommit(static function () use ($team, $forget): void {
                 $forget();
-                app(AccessSync::class)->markChanged($team);
                 app(TeamRoles::class)->refresh([$team->getKey()]);
             });
         });
@@ -130,7 +129,7 @@ trait IsTeam
      */
     public function ownRoleNames(): array
     {
-        return app(AccessSync::class)->ownRolesOf($this);
+        return app(TeamRoles::class)->ownRolesOf($this);
     }
 
     /**
@@ -140,8 +139,10 @@ trait IsTeam
      */
     public function memberKeys(): array
     {
+        $orgs = app(OrgRoles::class);
+
         /** @var list<int|string> $keys */
-        $keys = DB::table(Teams::ORGANIZATIONS_TABLE)->where(Teams::teamPivotKey(), $this->getKey())->distinct()->pluck(Teams::userPivotKey())->all();
+        $keys = $orgs->forTeam($this)->where(PermissionConfig::modelHasRolesTable() . '.model_type', $orgs->userType())->distinct()->pluck($orgs->userColumn())->all();
 
         return $keys;
     }
@@ -153,11 +154,11 @@ trait IsTeam
      */
     public function syncTeamRoles(array $names): void
     {
-        app(AccessSync::class)->syncRoles($this, $names);
+        app(TeamRoles::class)->sync($this, $names);
     }
 
     /**
-     * Add a user to the team, giving the user the team's roles.
+     * Add a user to the team, giving the user the team's role.
      *
      * With workspaces on, this is an org role held in the given workspace, the home one by
      * default, applying there and beneath it.
@@ -168,60 +169,55 @@ trait IsTeam
     public function addUser(Model $user, int|string $workspace = Workspace::HOME): void
     {
         $workspaces = Workspaces::enabled();
-        $tenant = Teams::tenantColumn();
+        $workspace = $workspaces ? $workspace : Workspace::HOME;
 
-        DB::transaction(function () use ($user, $workspace, $workspaces, $tenant): void {
+        DB::transaction(function () use ($user, $workspace, $workspaces): void {
             /** @var string $keyName */
             $keyName = $user->getKeyName();
 
             // Two concurrent adds for one user would each pass the check below: the user's row serializes them.
             $user->newQuery()->whereKey($user->getKey())->lockForUpdate()->value($keyName);
 
-            $members = DB::table(Teams::ORGANIZATIONS_TABLE);
+            $orgs = app(OrgRoles::class);
 
             if ($workspaces) {
                 app('events')->dispatch(new OrgRoleAdding($this, $user, $workspace));
-            } elseif ((clone $members)
+            } elseif ($orgs->forUser($user, $this->tenant())->where($orgs->roleName(), '!=', Teams::roleName($this))->exists()) {
                 // The team's own tenant decides, whichever tenant the caller is acting in.
-                ->where(Teams::userPivotKey(), $user->getKey())
-                ->where(Teams::teamPivotKey(), '!=', $this->getKey())
-                ->when($tenant, fn ($query, string $column) => $query->where($column, $this->tenant()))
-                ->exists()) {
                 throw new UserAlreadyInTeam('A user can be in only one team of a tenant.');
             }
 
-            $now = Date::now()->format(Teams::DATE_FORMAT);
-
-            $members->insertOrIgnore([
-                Teams::teamPivotKey() => $this->getKey(),
-                Teams::userPivotKey() => $user->getKey(),
-                ...($workspaces ? [Workspaces::column() => $workspace] : []),
-                ...($tenant === null ? [] : [$tenant => $this->tenant()]),
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
+            $orgs->assign($user, app(TeamRoles::class)->of($this), $workspace);
         });
-
-        Workspace::run($workspace, fn () => app(AccessSync::class)->refresh($user, $this));
     }
 
     /**
-     * Remove a user from the team, taking the team's roles away; with workspaces on, only the
+     * Remove a user from the team, taking the team's role away; with workspaces on, only the
      * org roles held in the given workspace or workspaces, or all of the team's when none is given.
      *
      * @param null|int|list<int|string>|string $workspace
      */
     public function removeUser(Model $user, int|string|array|null $workspace = null): void
     {
-        $members = DB::table(Teams::ORGANIZATIONS_TABLE)->where(Teams::teamPivotKey(), $this->getKey())->where(Teams::userPivotKey(), $user->getKey());
+        $orgs = app(OrgRoles::class);
 
-        DB::transaction(function () use ($user, $workspace, $members): void {
-            (clone $members)->when($workspace !== null, fn ($query) => $query->whereIn(Workspaces::column(), Arr::wrap($workspace)))->delete();
+        DB::transaction(function () use ($orgs, $user, $workspace): void {
+            /** @var list<int|string> $held */
+            $held = $orgs->forTeam($this)
+                ->where(PermissionConfig::modelHasRolesTable() . '.model_type', $user->getMorphClass())
+                ->where($orgs->userColumn(), $user->getKey())
+                ->distinct()
+                ->pluck($orgs->workspaceColumn())
+                ->all();
 
-            app(AccessSync::class)->releaseMember($user, $this);
+            $roles = app(TeamRoles::class)->of($this);
+            $only = $workspace === null ? null : array_map('strval', Arr::wrap($workspace));
 
-            // The user's roles under the team are gone in every workspace, so what remains is rebuilt.
-            $members->update(['updated_at' => Date::now()->format(Teams::DATE_FORMAT)]);
+            foreach ($held as $key) {
+                if ($only === null || in_array((string) $key, $only, true)) {
+                    $orgs->remove($user, $roles, $key);
+                }
+            }
         });
     }
 }

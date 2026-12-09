@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Listeners;
 
-use Hypervel\Support\Facades\DB;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Events\OrgRoleAdding;
 use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Support\Teams;
@@ -14,7 +14,7 @@ use Ipsocode\Acl\Workspaces\Reach;
 
 class EnsureOrgRolesAreUnrelated
 {
-    public function __construct(protected Reach $reach)
+    public function __construct(protected Reach $reach, protected OrgRoles $orgs)
     {
     }
 
@@ -26,16 +26,13 @@ class EnsureOrgRolesAreUnrelated
      */
     public function handle(OrgRoleAdding $event): void
     {
-        $tenant = Teams::tenantColumn();
-
-        $held = DB::table(Teams::ORGANIZATIONS_TABLE)
-            ->where(Teams::userPivotKey(), $event->user->getKey())
-            ->when($tenant, fn ($query, string $column) => $query->where($column, $event->team->tenant()))
+        $held = $this->orgs->forUser($event->user, $event->team->tenant())
             // The same team in the same workspace is added again, not a second org role.
             ->whereNot(fn ($query) => $query
-                ->where(Teams::teamPivotKey(), $event->team->getKey())
-                ->where(Workspaces::column(), $event->workspace))
-            ->pluck(Workspaces::column())
+                ->where($this->orgs->roleName(), Teams::roleName($event->team))
+                ->where($this->orgs->workspaceColumn(), $event->workspace))
+            ->distinct()
+            ->pluck($this->orgs->workspaceColumn())
             ->map(fn (int|string $workspace): string => (string) $workspace)
             ->all();
 

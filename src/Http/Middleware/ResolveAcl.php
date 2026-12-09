@@ -9,9 +9,7 @@ use Hypervel\Database\Eloquent\Model;
 use Hypervel\Http\Request;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Collection;
-use Hypervel\Support\Facades\DB;
-use Ipsocode\Acl\Access\AccessSync;
-use Ipsocode\Acl\Contracts\Team;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Contracts\WorkspaceResolver;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Support\Workspaces;
@@ -25,30 +23,24 @@ use Symfony\Component\HttpFoundation\Response;
 
 class ResolveAcl
 {
-    /**
-     * The session entry holding the team the user's roles were last built from, and when, per workspace.
-     */
-    public const SESSION_KEY = 'acl:synced';
-
     public function __construct(
         protected PermissionRegistrar $registrar,
-        protected AccessSync $sync,
+        protected OrgRoles $orgs,
         protected Reach $reach,
         protected WorkspaceResolver $resolver,
     ) {
     }
 
     /**
-     * Set the request's tenant, workspace and current team, and bring the user's roles up to date with the team.
+     * Set the request's tenant, workspace and permissions team.
      *
      * A signed-in user acts in their tenant, which with acl.tenant on the user model must name through
      * HasTenant, else a LogicException is thrown, and a user without one is refused with 403. Without workspaces
      * they act as the one team of it they are a member of, else the request is refused. With
      * workspaces on, they act in the workspace the request names, else the one of their only org
-     * role, else the home workspace, as the team of the org role held there or above it; with none,
-     * the request is refused. When the org role changed after the time the session was synced at,
-     * the user's roles are rebuilt; a request without a session keeps that time in the cache instead. This does
-     * not authorize anything.
+     * role, else the home workspace, with the org role held there or above it; with none, the
+     * request is refused. The permissions team is the workspace the org role covering the request is held in, so
+     * the assignment of the team's role is found there. This writes nothing and authorizes nothing.
      */
     public function handle(Request $request, Closure $next): Response
     {
@@ -69,42 +61,24 @@ class ResolveAcl
                 Tenant::set($key);
             }
 
-            $memberships = DB::table(Teams::ORGANIZATIONS_TABLE)
-                ->where(Teams::userPivotKey(), $user->getKey())
-                ->when($tenant, fn ($query, string $tenant) => $query->where($tenant, Tenant::id()))
-                ->get([Teams::teamPivotKey() . ' as team', 'updated_at as changed', ...(Workspaces::enabled() ? [Workspaces::column() . ' as workspace'] : [])]);
+            $memberships = $this->orgs->forUser($user, Tenant::id())
+                ->get([$this->orgs->roleName() . ' as team', $this->orgs->workspaceColumn() . ' as workspace'])
+                ->map(fn (stdClass $row): stdClass => (object) ['team' => $this->orgs->teamKey($row->team), 'workspace' => $row->workspace])
+                ->unique(fn (stdClass $row): string => $row->team . ':' . $row->workspace)
+                ->values();
 
             if (Workspaces::enabled()) {
                 [$workspace, $membership] = $this->workspace($request, $memberships);
 
                 Workspace::set($workspace);
             } else {
-                abort_unless($memberships->count() === 1, 403, 'The user is not in exactly one team.');
+                abort_unless($memberships->unique('team')->count() === 1, 403, 'The user is not in exactly one team.');
 
                 /** @var stdClass $membership */
                 $membership = $memberships->first();
-                $workspace = Workspace::id();
             }
 
-            $this->registrar->setPermissionsTeamId($membership->team);
-
-            $session = $request->hasSession() ? $request->session() : null;
-            $synced = $session?->get(self::SESSION_KEY);
-            $times = is_array($synced) && is_array($synced['at'] ?? null) ? $synced['at'] : [];
-            $key = $membership->team . ':' . $workspace;
-            $last = $session === null ? $this->sync->syncedAt($user, $key) : ($times[$key] ?? null);
-
-            if ($this->sync->isStale($last, $membership->changed)) {
-                /** @var Model&Team $team */
-                $team = Teams::query()->withoutGlobalScope(Teams::TENANT_SCOPE)->whereKey($membership->team)->firstOrFail();
-                $times[$key] = $this->sync->refresh($user, $team);
-
-                if ($session === null) {
-                    $this->sync->rememberSynced($user, $key, $times[$key]);
-                } else {
-                    $session->put(self::SESSION_KEY, ['at' => $times]);
-                }
-            }
+            $this->registrar->setPermissionsTeamId($membership->workspace);
         }
 
         return $next($request);

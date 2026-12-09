@@ -12,8 +12,8 @@ use Hypervel\Http\Request;
 use Hypervel\Permission\Guard;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Routing\Controller;
-use Hypervel\Support\Facades\DB;
 use Hypervel\Validation\ValidationException;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Contracts\Team;
 use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Http\Requests\SyncRolesRequest;
@@ -29,7 +29,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 class TeamController extends Controller
 {
-    public function __construct(protected PermissionRegistrar $registrar, protected Reach $reach)
+    public function __construct(protected PermissionRegistrar $registrar, protected Reach $reach, protected OrgRoles $orgs)
     {
     }
 
@@ -151,7 +151,7 @@ class TeamController extends Controller
     protected function memberKeysWithin(Team $team): array
     {
         /** @var list<int|string> $keys */
-        $keys = $this->membersWithin($team)->distinct()->pluck(Teams::userPivotKey())->all();
+        $keys = $this->membersWithin($team)->distinct()->pluck($this->orgs->userColumn())->all();
 
         return $keys;
     }
@@ -165,7 +165,7 @@ class TeamController extends Controller
     protected function memberWorkspaces(Team $team, int|string $user): array
     {
         /** @var list<int|string> $workspaces */
-        $workspaces = $this->membersWithin($team)->where(Teams::userPivotKey(), $user)->distinct()->pluck(Workspaces::column())->all();
+        $workspaces = $this->membersWithin($team)->where($this->orgs->userColumn(), $user)->distinct()->pluck($this->orgs->workspaceColumn())->all();
 
         return $workspaces;
     }
@@ -177,9 +177,7 @@ class TeamController extends Controller
      */
     protected function membersWithin(Team $team): QueryBuilder
     {
-        return DB::table(Teams::ORGANIZATIONS_TABLE)
-            ->where(Teams::teamPivotKey(), $team->getKey())
-            ->whereIn(Workspaces::column(), $this->reach->beneath(Workspace::id()));
+        return $this->orgs->forTeam($team)->whereIn($this->orgs->workspaceColumn(), $this->reach->beneath(Workspace::id()));
     }
 
     /**

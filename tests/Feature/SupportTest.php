@@ -10,7 +10,6 @@ use Ipsocode\Acl\Database\Seeders\AclSeeder as BaseSeeder;
 use Ipsocode\Acl\Exceptions\TenantNotEnabled;
 use Ipsocode\Acl\Exceptions\WorkspaceNotEnabled;
 use Ipsocode\Acl\Support\Config;
-use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tests\Fixtures\PlainRole;
 use Ipsocode\Acl\Tests\TestCase;
 use LogicException;
@@ -103,11 +102,6 @@ class SupportTest extends TestCase
         }
     }
 
-    public function testTheTeamOptionSetsTheCurrentTeamOfACommand(): void
-    {
-        $this->artisan('permission:show', ['--team' => '3'])->assertExitCode(0);
-    }
-
     public function testTenantsAndWorkspacesMustBeEnabledToBeEnsured(): void
     {
         $this->assertFalse(Config::tenantEnabled());
@@ -134,12 +128,5 @@ class SupportTest extends TestCase
 
         $this->assertTrue(Config::tenantEnabled());
         $this->assertTrue(Config::workspaceEnabled());
-    }
-
-    public function testTheWorkspaceColumnNeedsWorkspacesOn(): void
-    {
-        $this->expectException(WorkspaceNotEnabled::class);
-
-        Workspaces::column();
     }
 }

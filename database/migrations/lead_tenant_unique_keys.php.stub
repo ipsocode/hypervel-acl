@@ -12,8 +12,7 @@ return new class extends Migration {
      * Run the migrations.
      *
      * With acl.tenant on, puts the tenant column first in the unique key of a role or permission
-     * name and of a user's org role, so two tenants may hold a role or permission of the same name
-     * and a user may be in a team of each tenant. A key that already leads with it is left alone,
+     * name, so two tenants may hold a role or permission of the same name. A key that already leads with it is left alone,
      * so an application that ran an earlier add_tenant_column migration gets the keys by running
      * this one once.
      */
@@ -29,7 +28,6 @@ return new class extends Migration {
 
         $this->leadUniqueKeyWithTenant($names['roles'], $tenant, ['name', 'guard_name']);
         $this->leadUniqueKeyWithTenant($names['permissions'], $tenant, ['name', 'guard_name']);
-        $this->leadUniqueKeyWithTenant(Teams::ORGANIZATIONS_TABLE, $tenant, [Teams::userPivotKey()]);
     }
 
     /**
