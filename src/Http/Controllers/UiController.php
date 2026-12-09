@@ -33,9 +33,12 @@ class UiController extends Controller
             'guards' => Config::guards(),
         ];
 
+        /** @var view-string $view */
+        $view = 'acl::app';
+
         return match (Config::uiFrontend()) {
             Frontend::React => Inertia::render('acl/index', $props),
-            default => view('acl::app', ['props' => $props, 'version' => $assets->version]),
+            default => view($view, ['props' => $props, 'version' => $assets->version]),
         };
     }
 }

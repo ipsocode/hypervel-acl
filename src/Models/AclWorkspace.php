@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Models;
 
 use Hypervel\Database\Eloquent\Attributes\Scope;
+use Hypervel\Database\Eloquent\Attributes\Unguarded;
 use Hypervel\Database\Eloquent\Builder;
 use Hypervel\Database\Eloquent\Model;
 use Hypervel\Database\Eloquent\Relations\BelongsTo;
@@ -15,12 +16,11 @@ use Ipsocode\Acl\Support\Config;
 use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Workspaces\Reach;
 
+#[Unguarded]
 class AclWorkspace extends Model
 {
     use BelongsToTenant;
     use HasConfiguredKey;
-
-    protected array $guarded = [];
 
     protected array $casts = ['meta' => 'array'];
 

@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Console\Concerns;
 
+use Hypervel\Contracts\Foundation\Application;
 use Hypervel\Permission\PermissionServiceProvider;
 use Hypervel\Support\Facades\File;
 use Hypervel\Support\Facades\Schema;
 use SplFileInfo;
+use Symfony\Component\Console\Input\InputInterface;
 
 trait ChecksPermissionPackage
 {
@@ -29,7 +31,11 @@ trait ChecksPermissionPackage
 
         $this->error($problem);
 
-        if ($this->input->isInteractive() && ! ($this->input->hasOption('pretend') && $this->option('pretend'))) {
+        /** @var InputInterface $input */
+        $input = $this->input;
+
+        // @phpstan-ignore hypervel.console.undefinedOption (hasOption() is checked first)
+        if ($input->isInteractive() && ! ($input->hasOption('pretend') && $this->option('pretend'))) {
             $this->offerPermissionSetup();
         }
 
@@ -43,12 +49,16 @@ trait ChecksPermissionPackage
      */
     protected function permissionPackageProblem(bool $migrated = true): ?string
     {
-        if (! $this->hypervel->providerIsLoaded(PermissionServiceProvider::class)) {
+        /** @var Application $app */
+        $app = $this->hypervel;
+
+        if (! $app->providerIsLoaded(PermissionServiceProvider::class)) {
             return 'The permission service provider is not loaded: do not exclude hypervel/permission from package discovery, or register ' . PermissionServiceProvider::class . '.';
         }
 
-        $config = $this->hypervel->get('config');
+        $config = $app->get('config');
 
+        // @phpstan-ignore hypervel.untypedConfigRead (anything but a string means the config has no table names)
         if (! is_string($config->get('permission.table_names.roles'))) {
             return 'The permission config has no table names: run php artisan vendor:publish --tag=permission-config.';
         }
@@ -69,12 +79,16 @@ trait ChecksPermissionPackage
      */
     protected function offerPermissionSetup(): void
     {
-        if (! $this->hypervel->providerIsLoaded(PermissionServiceProvider::class)) {
+        /** @var Application $app */
+        $app = $this->hypervel;
+
+        if (! $app->providerIsLoaded(PermissionServiceProvider::class)) {
             return;
         }
 
-        $config = $this->hypervel->get('config');
+        $config = $app->get('config');
 
+        // @phpstan-ignore hypervel.untypedConfigRead (anything but a string means the config has no table names)
         if (! is_string($config->get('permission.table_names.roles')) || ! $config->boolean('permission.teams')) {
             $published = false;
 

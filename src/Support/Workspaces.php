@@ -124,8 +124,10 @@ class Workspaces
         while ($queue !== []) {
             $query = static::query()->withoutGlobalScope(Teams::TENANT_SCOPE);
             $next = [];
+            /** @var string $keyName */
+            $keyName = $query->getModel()->getKeyName();
 
-            foreach ($query->whereIn($parent, $queue)->pluck($query->getModel()->getKeyName()) as $key) {
+            foreach ($query->whereIn($parent, $queue)->pluck($keyName) as $key) {
                 if (! isset($seen[(string) $key])) {
                     $seen[(string) $key] = true;
                     $found[] = $key;
@@ -182,7 +184,10 @@ class Workspaces
     {
         $query = static::query();
 
-        return [Workspace::HOME, ...array_values($query->pluck($query->getModel()->getKeyName())->all())];
+        /** @var string $keyName */
+        $keyName = $query->getModel()->getKeyName();
+
+        return [Workspace::HOME, ...array_values($query->pluck($keyName)->all())];
     }
 
     protected static function parentOf(int|string $key, string $parent): int|string|null

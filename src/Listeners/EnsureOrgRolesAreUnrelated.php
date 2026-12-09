@@ -30,7 +30,7 @@ class EnsureOrgRolesAreUnrelated
 
         $held = DB::table(Teams::ORGANIZATIONS_TABLE)
             ->where(Teams::userPivotKey(), $event->user->getKey())
-            ->when($tenant !== null, fn ($query) => $query->where($tenant, $event->team->tenant()))
+            ->when($tenant, fn ($query, string $column) => $query->where($column, $event->team->tenant()))
             // The same team in the same workspace is added again, not a second org role.
             ->whereNot(fn ($query) => $query
                 ->where(Teams::teamPivotKey(), $event->team->getKey())

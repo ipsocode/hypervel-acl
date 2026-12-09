@@ -234,6 +234,9 @@ class TeamController extends Controller
      */
     protected function userModel(): string
     {
-        return Guard::getModelForGuard(Config::guards()[0]);
+        /** @var class-string<Model> $model */
+        $model = Guard::getModelForGuard(Config::guards()[0]);
+
+        return $model;
     }
 }

@@ -87,6 +87,7 @@ class AclServiceProvider extends ServiceProvider
 
         $this->registerListeners();
 
+        // @phpstan-ignore hypervel.untypedConfigRead (any truthy value counts)
         if ($this->app->get('config')->get('acl.routes.enabled')) {
             $this->loadRoutesFrom(__DIR__ . '/../routes/acl.php');
         }
@@ -115,6 +116,7 @@ class AclServiceProvider extends ServiceProvider
             'permission:' . $config->string('acl.ui.permission'),
         ]);
 
+        // @phpstan-ignore hypervel.untypedConfigRead (a domain or null, which leaves the routes on any domain)
         Route::domain($config->get('acl.ui.domain'))
             ->middleware('acl.ui')
             ->prefix($config->string('acl.ui.path'))

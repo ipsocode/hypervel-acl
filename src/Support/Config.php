@@ -82,7 +82,10 @@ class Config
      */
     public static function teamModel(): ?string
     {
-        return self::repository()->get('acl.models.team');
+        /** @var null|class-string $model */
+        $model = self::repository()->nullableString('acl.models.team', null);
+
+        return $model;
     }
 
     /**
@@ -92,7 +95,10 @@ class Config
      */
     public static function workspaceModel(): ?string
     {
-        return self::repository()->get('acl.models.workspace');
+        /** @var null|class-string<Model> $model */
+        $model = self::repository()->nullableString('acl.models.workspace', null);
+
+        return $model;
     }
 
     /**
@@ -108,7 +114,7 @@ class Config
      */
     public static function tenantForeignKey(): ?string
     {
-        return self::repository()->get('acl.column_names.tenant_foreign_key');
+        return self::repository()->nullableString('acl.column_names.tenant_foreign_key', null);
     }
 
     /**
@@ -124,7 +130,7 @@ class Config
      */
     public static function workspaceColumn(): ?string
     {
-        return self::repository()->get('acl.column_names.workspace_foreign_key');
+        return self::repository()->nullableString('acl.column_names.workspace_foreign_key', null);
     }
 
     /**
@@ -132,7 +138,7 @@ class Config
      */
     public static function userPivotKey(): string
     {
-        return self::repository()->get('acl.column_names.user_pivot_key') ?? self::DEFAULT_USER_PIVOT_KEY;
+        return self::repository()->nullableString('acl.column_names.user_pivot_key', null) ?? self::DEFAULT_USER_PIVOT_KEY;
     }
 
     /**
@@ -173,7 +179,7 @@ class Config
      */
     public static function workspaceTable(): string
     {
-        return self::repository()->get('acl.table_names.workspace') ?? self::DEFAULT_WORKSPACE_TABLE;
+        return self::repository()->nullableString('acl.table_names.workspace', null) ?? self::DEFAULT_WORKSPACE_TABLE;
     }
 
     /**
@@ -181,7 +187,7 @@ class Config
      */
     public static function keyType(): ?string
     {
-        return self::repository()->get('acl.key_type');
+        return self::repository()->nullableString('acl.key_type', null);
     }
 
     /**
@@ -207,7 +213,7 @@ class Config
      */
     public static function uiFrontend(): ?Frontend
     {
-        $frontend = self::repository()->get('acl.ui.frontend');
+        $frontend = self::repository()->nullableString('acl.ui.frontend', null);
 
         return $frontend === null ? null : Frontend::from($frontend);
     }

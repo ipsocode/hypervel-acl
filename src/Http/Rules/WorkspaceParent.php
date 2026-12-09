@@ -69,8 +69,11 @@ class WorkspaceParent implements ValidationRule
         $column = Workspaces::column();
         $user = Teams::userPivotKey();
 
+        /** @var int|string $current */
+        $current = $this->current;
+
         return DB::table(Teams::ORGANIZATIONS_TABLE)
-            ->whereIn($column, [$this->current, ...Workspaces::descendantKeys([$this->current])])
+            ->whereIn($column, [$current, ...Workspaces::descendantKeys([$current])])
             ->whereIn($user, DB::table(Teams::ORGANIZATIONS_TABLE)->whereIn($column, Workspaces::ancestorKeys($parent))->select($user))
             ->exists();
     }
