@@ -130,7 +130,7 @@ abstract class AclSeeder extends Seeder
         $column = Teams::tenantColumn();
         $owned = fn ($query) => $column === null ? $query : $query->where($column, Tenant::id());
 
-        $owned($registrar->getRoleClass()::query())->whereNull($registrar->teamsKey)->whereNotIn('name', $roles)->get()->each->delete();
+        $owned(Teams::withoutTeamRoles($registrar->getRoleClass()::query()))->whereNull($registrar->teamsKey)->whereNotIn('name', $roles)->get()->each->delete();
 
         $owned($registrar->getPermissionClass()::query())->get()
             ->reject(fn ($permission) => isset($wanted[$permission->guard_name . "\0" . $permission->name]))

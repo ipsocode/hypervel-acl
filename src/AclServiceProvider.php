@@ -6,12 +6,18 @@ namespace Ipsocode\Acl;
 
 use Hypervel\Console\Events\ArtisanStarting;
 use Hypervel\Console\Events\BeforeHandle;
+use Hypervel\Database\Eloquent\Model;
+use Hypervel\Permission\Contracts\Role as RoleContract;
+use Hypervel\Permission\Events\PermissionAttachedEvent;
+use Hypervel\Permission\Events\PermissionDetachedEvent;
 use Hypervel\Permission\PermissionRegistrar;
+use Hypervel\Support\Facades\DB;
 use Hypervel\Support\Facades\Event;
 use Hypervel\Support\Facades\File;
 use Hypervel\Support\Facades\Route;
 use Hypervel\Support\ServiceProvider;
 use InvalidArgumentException;
+use Ipsocode\Acl\Access\TeamRoles;
 use Ipsocode\Acl\Console\MakeAclSeederCommand;
 use Ipsocode\Acl\Console\SetupCommand;
 use Ipsocode\Acl\Console\StatusCommand;
@@ -202,6 +208,31 @@ class AclServiceProvider extends ServiceProvider
         // Before a user is given an org role, it must not reference one the user holds.
         Event::listen(OrgRoleAdding::class, static function (OrgRoleAdding $event) use ($app): void {
             $app->make(EnsureOrgRolesAreUnrelated::class)->handle($event);
+        });
+
+        // A change to the permissions of a role changes the role of each team that holds it, or
+        // inherits it. The events may fire inside a transaction.
+        foreach ([PermissionAttachedEvent::class, PermissionDetachedEvent::class] as $event) {
+            Event::listen($event, static function (PermissionAttachedEvent|PermissionDetachedEvent $event) use ($app): void {
+                $role = $event->model;
+
+                if ($role instanceof RoleContract && ! Teams::isTeamRole($role)) {
+                    DB::afterCommit(static fn () => $app->make(TeamRoles::class)->refreshHolding($role));
+                }
+            });
+        }
+
+        // A deleted role is gone from the teams that held it, whose roles lose its permissions.
+        Config::roleModel()::deleting(static function (Model $role) use ($app): void {
+            if (Teams::isTeamRole($role)) {
+                return;
+            }
+
+            $teams = $app->make(TeamRoles::class)->holding($role);
+
+            if ($teams !== []) {
+                DB::afterCommit(static fn () => $app->make(TeamRoles::class)->refresh($teams));
+            }
         });
     }
 

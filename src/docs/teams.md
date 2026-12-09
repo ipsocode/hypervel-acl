@@ -57,3 +57,11 @@ A team holds the roles of the team named by its `inherit_id`, which is a row of 
 php artisan db:seed --class=AclSeeder --tenant=acme
 php artisan db:seed --class=AclSeeder --team=7
 ```
+
+## Team Roles
+
+Each team also owns a role of its own, kept by the package: one per guard that one of the team's effective roles belongs to, named `acl-team:` and the team's key. The name never comes from the team's display name, so renaming a team writes no role. The role has no permissions team and belongs to the team's tenant. Its permissions are those of every role the team holds and of every role held by a team in its inheritance chain, and a permission any of them denies is denied on it.
+
+The package rewrites the role whenever the team's roles or inherited team change, whenever a team above it changes, whenever the permissions of a role the team holds or inherits are attached or detached, and whenever such a role is deleted. It writes the role with the framework's own `syncPermissionEffects()`, so the framework invalidates its own cache, and it never touches a member. A team that loses all its roles keeps its role, empty. Deleting a team deletes its roles.
+
+Do not edit a team role. `GET acl/roles` and the role routes leave team roles out, and the seeder never prunes them. The rewrite listens to the framework's `PermissionAttachedEvent` and `PermissionDetachedEvent`, so keep `permission.events_enabled` on.

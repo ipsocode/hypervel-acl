@@ -337,7 +337,7 @@ class AccessSync
         $roleClass = $this->registrar->getRoleClass();
 
         /** @var array<string, int|string> $keys */
-        $keys = Tenant::run($team->tenant(), fn () => Workspace::run(Workspace::HOME, fn () => $roleClass::query()
+        $keys = Tenant::run($team->tenant(), fn () => Workspace::run(Workspace::HOME, fn () => Teams::withoutTeamRoles($roleClass::query())
             ->whereIn('name', $names)
             ->whereIn('guard_name', $guards)
             ->where(fn ($query) => $query->whereNull($column)->orWhere($column, $team->getKey()))
@@ -365,7 +365,11 @@ class AccessSync
             ));
         });
 
-        DB::afterCommit(fn () => $this->markChanged($team));
+        DB::afterCommit(function () use ($team): void {
+            $this->markChanged($team);
+
+            app(TeamRoles::class)->refresh([$team->getKey()]);
+        });
     }
 
     /**

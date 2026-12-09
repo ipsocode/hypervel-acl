@@ -18,6 +18,11 @@ class Teams
     public const TEAM_ROLE_TABLE = 'acl_team_role';
 
     /**
+     * The start of the name of a team's role, which the package keeps and application code must not edit.
+     */
+    public const ROLE_PREFIX = 'acl-team:';
+
+    /**
      * The name of the team each tenant has for the roles everyone in it holds.
      */
     public const GLOBALS = 'Globals';
@@ -44,6 +49,37 @@ class Teams
         $model = Config::teamModel() ?? AclTeam::class;
 
         return $model;
+    }
+
+    /**
+     * Get the name of a team's role: the prefix and the team's key, never its display name.
+     *
+     * @param Model&Team $team
+     */
+    public static function roleName(Team $team): string
+    {
+        return self::ROLE_PREFIX . $team->getKey();
+    }
+
+    /**
+     * Determine whether a role is a team's role, which the package keeps.
+     */
+    public static function isTeamRole(Model $role): bool
+    {
+        return str_starts_with((string) $role->getAttribute('name'), self::ROLE_PREFIX);
+    }
+
+    /**
+     * Keep the roles that are not a team's: those application code assigns and edits.
+     *
+     * @template TModel of Model
+     *
+     * @param Builder<TModel> $query
+     * @return Builder<TModel>
+     */
+    public static function withoutTeamRoles(Builder $query): Builder
+    {
+        return $query->where('name', 'not like', self::ROLE_PREFIX . '%');
     }
 
     /**

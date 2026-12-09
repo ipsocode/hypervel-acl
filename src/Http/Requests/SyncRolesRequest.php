@@ -7,6 +7,7 @@ namespace Ipsocode\Acl\Http\Requests;
 use Closure;
 use Hypervel\Foundation\Http\FormRequest;
 use Hypervel\Permission\PermissionRegistrar;
+use Ipsocode\Acl\Support\Teams;
 
 class SyncRolesRequest extends FormRequest
 {
@@ -23,7 +24,7 @@ class SyncRolesRequest extends FormRequest
         return [
             'roles' => ['present', 'array'],
             'roles.*' => ['string', function (string $attribute, mixed $value, Closure $fail): void {
-                if (! app(PermissionRegistrar::class)->getRoleClass()::query()->where('name', $value)->exists()) {
+                if (! Teams::withoutTeamRoles(app(PermissionRegistrar::class)->getRoleClass()::query())->where('name', $value)->exists()) {
                     $fail('The role does not exist.');
                 }
             }],

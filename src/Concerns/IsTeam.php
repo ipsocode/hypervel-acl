@@ -9,6 +9,7 @@ use Hypervel\Support\Arr;
 use Hypervel\Support\Facades\Date;
 use Hypervel\Support\Facades\DB;
 use Ipsocode\Acl\Access\AccessSync;
+use Ipsocode\Acl\Access\TeamRoles;
 use Ipsocode\Acl\Contracts\Team;
 use Ipsocode\Acl\Events\OrgRoleAdding;
 use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
@@ -43,12 +44,21 @@ trait IsTeam
             $parent = $team->getAttribute(Config::teamsInheritKey());
 
             app(AccessSync::class)->forgetDependentsAbove($parent);
-            DB::afterCommit(static fn () => app(AccessSync::class)->forgetDependentsAbove($parent));
+
+            DB::afterCommit(static function () use ($team, $parent): void {
+                app(AccessSync::class)->forgetDependentsAbove($parent);
+
+                // A team that inherits a team has its permissions from the start.
+                if ($parent !== null) {
+                    app(TeamRoles::class)->refresh([$team->getKey()]);
+                }
+            });
         });
 
         static::deleting(static function (self $team): void {
             $sync = app(AccessSync::class);
 
+            app(TeamRoles::class)->purge($team);
             $sync->purge($team);
             $sync->forgetChains($team);
             $sync->forgetDependentsAbove($team->getAttribute(Config::teamsInheritKey()));
@@ -79,6 +89,7 @@ trait IsTeam
             DB::afterCommit(static function () use ($team, $forget): void {
                 $forget();
                 app(AccessSync::class)->markChanged($team);
+                app(TeamRoles::class)->refresh([$team->getKey()]);
             });
         });
     }
