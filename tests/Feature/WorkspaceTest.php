@@ -138,18 +138,12 @@ class WorkspaceTest extends WorkspaceTestCase
         $this->assertSame(0, DB::table('roles')->where('name', 'editor')->whereNotNull('team_id')->count());
     }
 
-    public function testOnlyTheTenantHasItsOwnCacheKey(): void
+    public function testAWorkspaceHasNoCacheKeyOfItsOwn(): void
     {
         $registrar = $this->app->make(PermissionRegistrar::class);
 
-        $home = $registrar->getCacheKey();
-        $north = Workspace::run($this->north->id, fn () => $registrar->getCacheKey());
-        $tenant = Tenant::run('acme', fn () => Workspace::run($this->north->id, fn () => $registrar->getCacheKey()));
-
         // A workspace is the framework's team, not a partition: it has no cache of its own.
-        $this->assertSame($home, $north);
-        $this->assertNotSame($home, $tenant);
-        $this->assertStringContainsString(':tenant:', $tenant);
+        $this->assertSame($registrar->getCacheKey(), Workspace::run($this->north->id, fn () => $registrar->getCacheKey()));
     }
 
     public function testTheTreeAnswersAncestorsAndDescendants(): void

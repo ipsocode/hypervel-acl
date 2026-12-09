@@ -19,6 +19,7 @@ class StatusTest extends TestCase
         $this->artisan('acl:status')
             ->expectsOutputToContain('active')
             ->expectsOutputToContain('add_tenant_column')
+            ->expectsOutputToContain('add_tenant_partition')
             ->expectsOutputToContain('pending')
             ->assertExitCode(0);
     }

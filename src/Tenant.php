@@ -10,7 +10,8 @@ use LogicException;
 
 /**
  * The tenant the current request or job acts in, kept in the coroutine's own context so it
- * never reaches a concurrent request. The tenant scopes and the permission cache read it.
+ * never reaches a concurrent request. The framework's permission partition and the team and
+ * workspace scopes read it.
  */
 class Tenant
 {

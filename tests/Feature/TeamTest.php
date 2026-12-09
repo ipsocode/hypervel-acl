@@ -32,6 +32,11 @@ class TeamTest extends TestCase
         return $team;
     }
 
+    public function testWithoutTenantsNoPermissionPartitionIsConfigured(): void
+    {
+        $this->assertFalse(PermissionRegistrar::partitioningEnabled());
+    }
+
     public function testMembersHoldTheTeamsRoles(): void
     {
         $ops = $this->team('Ops', ['editor']);

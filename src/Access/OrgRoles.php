@@ -6,6 +6,7 @@ namespace Ipsocode\Acl\Access;
 
 use Hypervel\Database\Eloquent\Model;
 use Hypervel\Database\Query\Builder as QueryBuilder;
+use Hypervel\Database\Query\JoinClause;
 use Hypervel\Permission\Guard;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Permission\Support\Config;
@@ -34,10 +35,14 @@ class OrgRoles
     {
         $column = Teams::tenantColumn();
 
+        // The tenant is the partition: it leads the keys of both tables, so the assignments are read by it.
         return DB::table(Config::modelHasRolesTable())
-            ->join(Config::rolesTable(), Config::rolesTable() . '.id', '=', Config::modelHasRolesTable() . '.' . $this->registrar->pivotRole)
+            ->join(Config::rolesTable(), function (JoinClause $join) use ($column): void {
+                $join->on(Config::rolesTable() . '.id', '=', Config::modelHasRolesTable() . '.' . $this->registrar->pivotRole)
+                    ->when($column !== null, fn (JoinClause $join) => $join->on(Config::rolesTable() . '.' . $column, '=', Config::modelHasRolesTable() . '.' . $column));
+            })
             ->where($this->roleName(), 'like', Teams::ROLE_PREFIX . '%')
-            ->when($column !== null, fn (QueryBuilder $query) => $query->where(Config::rolesTable() . '.' . $column, $tenant));
+            ->when($column !== null, fn (QueryBuilder $query) => $query->where(Config::modelHasRolesTable() . '.' . $column, $tenant));
     }
 
     /**

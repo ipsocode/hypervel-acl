@@ -5,21 +5,30 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Contracts\Foundation\Application;
+use Hypervel\Database\QueryException;
 use Hypervel\Database\Schema\Blueprint;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\DB;
 use Hypervel\Support\Facades\Schema;
+use Hypervel\Testbench\Attributes\WithConfig;
+use Hypervel\Testing\ParallelTesting;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Tests\Fixtures\AppTeam;
 use Ipsocode\Acl\Tests\Fixtures\AppWorkspace;
 use Ipsocode\Acl\Tests\TestCase;
 use Ipsocode\Acl\Workspace;
+use ReflectionClass;
 use RuntimeException;
 use Workbench\App\Models\User;
 
 class TeamStubsTest extends TestCase
 {
+    /**
+     * The column names with a tenant column, set whole: the package merges its defaults one level deep.
+     */
+    protected const array TENANT_COLUMNS = ['teams_inherit_key' => 'inherit_id', 'tenant_foreign_key' => 'tenant'];
+
     protected function defineEnvironment(Application $app): void
     {
         parent::defineEnvironment($app);
@@ -32,6 +41,32 @@ class TeamStubsTest extends TestCase
         config(['acl.models.team' => AppTeam::class, 'acl.tenant' => true, 'acl.column_names.tenant_foreign_key' => 'tenant']);
 
         Schema::create('app_teams', fn (Blueprint $table) => $table->id() && $table->string('name'));
+    }
+
+    /**
+     * Get the columns of each unique key of a table, its primary key aside.
+     *
+     * @return list<list<string>>
+     */
+    protected function uniqueKeys(string $table): array
+    {
+        return array_values(array_map(fn (array $index) => $index['columns'], array_filter(Schema::getIndexes($table), fn (array $index) => $index['unique'] && ! $index['primary'])));
+    }
+
+    /**
+     * Get the columns of a table's primary key.
+     *
+     * @return list<string>
+     */
+    protected function primaryKey(string $table): array
+    {
+        foreach (Schema::getIndexes($table) as $index) {
+            if ($index['primary']) {
+                return $index['columns'];
+            }
+        }
+
+        $this->fail("No primary key on {$table}.");
     }
 
     protected function stub(string $name): object
@@ -103,7 +138,7 @@ class TeamStubsTest extends TestCase
         $this->assertSame('app_teams', Schema::getForeignKeys('app_teams')[0]['foreign_table']);
     }
 
-    public function testTheTenantStubAddsTheColumnToThePermissionAndTeamTables(): void
+    public function testTheTenantStubAddsARequiredColumnToTheTeamTableOnly(): void
     {
         $this->appTeams();
 
@@ -111,23 +146,10 @@ class TeamStubsTest extends TestCase
         $this->stub('add_tenant_column')->up();
         $this->stub('add_tenant_column')->down();
 
-        foreach (['roles', 'permissions', 'model_has_roles', 'model_has_permissions', 'role_has_permissions', 'app_teams'] as $table) {
-            $this->assertTrue(Schema::hasColumn($table, 'tenant'), $table);
-        }
-    }
+        $this->assertFalse($this->nullable('app_teams', 'tenant'));
 
-    public function testTheTenantStubRequiresATenantWhereThePackageStampsOne(): void
-    {
-        $this->appTeams();
-
-        $this->stub('add_tenant_column')->up();
-
-        foreach (['roles', 'permissions', 'app_teams'] as $table) {
-            $this->assertFalse($this->nullable($table, 'tenant'), $table);
-        }
-
-        foreach (['model_has_roles', 'model_has_permissions', 'role_has_permissions'] as $table) {
-            $this->assertTrue($this->nullable($table, 'tenant'), $table);
+        foreach (['roles', 'permissions', 'model_has_roles', 'model_has_permissions', 'role_has_permissions'] as $table) {
+            $this->assertFalse(Schema::hasColumn($table, 'tenant'), $table);
         }
     }
 
@@ -182,15 +204,17 @@ class TeamStubsTest extends TestCase
         $this->stub('add_workspace_nested_set')->up();
     }
 
+    #[WithConfig('acl.tenant', true)]
+    #[WithConfig('acl.column_names', self::TENANT_COLUMNS)]
     public function testEnablingTenantsOnAnExistingInstallLetsMembersBeAddedAndResolved(): void
     {
         // Workspaces are off, so the permissions team is the application's own.
         $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
-        config(['acl.tenant' => true, 'acl.column_names.tenant_foreign_key' => 'tenant']);
         $this->stub('add_tenant_column')->up();
-        $this->stub('lead_tenant_unique_keys')->up();
+        $this->stub('add_tenant_partition')->up();
 
         $team = AclTeam::create(['name' => 'Ops', 'tenant' => 'acme']);
+        $team->syncTeamRoles([]);
         $user = User::factory()->create();
         $team->addUser($user);
 
@@ -201,36 +225,105 @@ class TeamStubsTest extends TestCase
         $this->assertSame(Workspace::HOME, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
     }
 
-    public function testTheUniqueKeyStubLeadsTheKeysOfAnInstallThatRanTheOldTenantStub(): void
+    public function testThePartitionStubGivesThePermissionTablesThePartitionedSchema(): void
     {
         config(['acl.tenant' => true, 'acl.column_names.tenant_foreign_key' => 'tenant']);
 
-        // The state the earlier add_tenant_column left: the column, with the old keys.
-        foreach (['roles', 'permissions'] as $table) {
-            Schema::table($table, fn (Blueprint $blueprint) => $blueprint->string('tenant')->nullable());
+        $this->stub('add_tenant_partition')->up();
+        $this->stub('add_tenant_partition')->up();
+        $this->stub('add_tenant_partition')->down();
+
+        foreach (['roles', 'permissions', 'model_has_roles', 'model_has_permissions', 'role_has_permissions'] as $table) {
+            $this->assertFalse($this->nullable($table, 'tenant'), $table);
         }
 
-        $this->stub('lead_tenant_unique_keys')->up();
-        $this->stub('lead_tenant_unique_keys')->up();
-        $this->stub('lead_tenant_unique_keys')->down();
+        $this->assertEqualsCanonicalizing([['tenant', 'team_id', 'name', 'guard_name'], ['tenant', 'id']], $this->uniqueKeys('roles'));
+        $this->assertEqualsCanonicalizing([['tenant', 'name', 'guard_name'], ['tenant', 'id']], $this->uniqueKeys('permissions'));
+        $this->assertSame(['tenant', 'team_id', 'role_id', 'model_id', 'model_type'], $this->primaryKey('model_has_roles'));
+        $this->assertSame(['tenant', 'team_id', 'permission_id', 'model_id', 'model_type'], $this->primaryKey('model_has_permissions'));
+        $this->assertSame(['tenant', 'permission_id', 'role_id'], $this->primaryKey('role_has_permissions'));
 
-        foreach (['roles' => 'guard_name', 'permissions' => 'guard_name'] as $table => $column) {
-            $unique = array_values(array_filter(Schema::getIndexes($table), fn (array $index) => $index['unique'] && ! $index['primary'] && in_array($column, $index['columns'], true)));
-
-            $this->assertCount(1, $unique, $table);
-            $this->assertSame('tenant', $unique[0]['columns'][0], $table);
+        foreach (['model_has_roles', 'model_has_permissions'] as $table) {
+            $this->assertContains(['tenant', 'model_type', 'model_id'], array_column(Schema::getIndexes($table), 'columns'), $table);
         }
 
-        foreach (['acme', 'globex'] as $tenant) {
-            DB::table('roles')->insert(['name' => 'editor', 'guard_name' => 'web', 'tenant' => $tenant, 'team_id' => null, 'created_at' => now(), 'updated_at' => now()]);
-        }
+        $references = fn (string $table) => array_map(fn (array $key) => [$key['columns'], $key['foreign_table'], $key['foreign_columns']], Schema::getForeignKeys($table));
 
-        $this->assertSame(2, DB::table('roles')->where('name', 'editor')->count());
+        $this->assertSame([[['tenant', 'role_id'], 'roles', ['tenant', 'id']]], $references('model_has_roles'));
+        $this->assertSame([[['tenant', 'permission_id'], 'permissions', ['tenant', 'id']]], $references('model_has_permissions'));
+        $this->assertEqualsCanonicalizing([[['tenant', 'permission_id'], 'permissions', ['tenant', 'id']], [['tenant', 'role_id'], 'roles', ['tenant', 'id']]], $references('role_has_permissions'));
+
+        // Two tenants may hold a role of the same name, and an assignment cannot reach into another tenant.
+        $acme = DB::table('roles')->insertGetId(['tenant' => 'acme', 'name' => 'editor', 'guard_name' => 'web']);
+        DB::table('roles')->insert(['tenant' => 'globex', 'name' => 'editor', 'guard_name' => 'web']);
+
+        $this->expectException(QueryException::class);
+        DB::table('model_has_roles')->insert(['tenant' => 'globex', 'team_id' => 0, 'role_id' => $acme, 'model_type' => 'user', 'model_id' => 1]);
     }
 
-    public function testTheUniqueKeyStubDoesNothingWithTenantsOff(): void
+    public function testThePartitionStubGivesTheAssignmentsOfAnEarlierInstallTheirRolesTenant(): void
     {
-        $this->stub('lead_tenant_unique_keys')->up();
+        config(['acl.tenant' => true, 'acl.column_names.tenant_foreign_key' => 'tenant']);
+
+        // SQLite rebuilds a populated table only outside a transaction, as the migration runs, so there the
+        // install is a database of its own rather than the test's, which a transaction wraps.
+        $default = config()->string('database.default');
+        $sqlite = DB::connection()->getDriverName() === 'sqlite';
+        $file = ParallelTesting::tempDir('acl-upgrade.sqlite');
+
+        if ($sqlite) {
+            touch($file);
+            config(['database.connections.upgrade' => [...config()->array("database.connections.{$default}"), 'database' => $file], 'database.default' => 'upgrade']);
+        }
+
+        try {
+            if ($sqlite) {
+                (require dirname((string) (new ReflectionClass(PermissionRegistrar::class))->getFileName()) . '/../database/migrations/2025_07_02_000000_create_permission_tables.php')->up();
+            }
+
+            // The state an earlier add_tenant_column left: a nullable column, stamped on roles and permissions only.
+            foreach (['roles', 'permissions', 'model_has_roles', 'model_has_permissions', 'role_has_permissions'] as $table) {
+                Schema::table($table, fn (Blueprint $blueprint) => $blueprint->string('tenant')->nullable());
+            }
+
+            $role = DB::table('roles')->insertGetId(['tenant' => 'acme', 'name' => 'editor', 'guard_name' => 'web']);
+            $permission = DB::table('permissions')->insertGetId(['tenant' => 'acme', 'name' => 'posts.edit', 'guard_name' => 'web']);
+            DB::table('role_has_permissions')->insert(['role_id' => $role, 'permission_id' => $permission]);
+            DB::table('model_has_roles')->insert(['team_id' => 0, 'role_id' => $role, 'model_type' => 'user', 'model_id' => 1]);
+            DB::table('model_has_permissions')->insert(['team_id' => 0, 'permission_id' => $permission, 'model_type' => 'user', 'model_id' => 1]);
+
+            $this->stub('add_tenant_partition')->up();
+
+            foreach (['role_has_permissions', 'model_has_roles', 'model_has_permissions'] as $table) {
+                $this->assertSame(['acme'], DB::table($table)->pluck('tenant')->all(), $table);
+                $this->assertSame('tenant', $this->primaryKey($table)[0], $table);
+            }
+
+            $this->assertFalse($this->nullable('roles', 'tenant'));
+        } finally {
+            if ($sqlite) {
+                DB::purge('upgrade');
+                config(['database.default' => $default]);
+                unlink($file);
+            }
+        }
+    }
+
+    public function testThePartitionStubRefusesARoleWithoutATenant(): void
+    {
+        config(['acl.tenant' => true, 'acl.column_names.tenant_foreign_key' => 'tenant']);
+        Schema::table('roles', fn (Blueprint $blueprint) => $blueprint->string('tenant')->nullable());
+        DB::table('roles')->insert(['name' => 'editor', 'guard_name' => 'web']);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Table [roles] has rows with no tenant in [tenant].');
+
+        $this->stub('add_tenant_partition')->up();
+    }
+
+    public function testThePartitionStubDoesNothingWithTenantsOff(): void
+    {
+        $this->stub('add_tenant_partition')->up();
 
         $this->assertFalse(Schema::hasColumn('roles', 'tenant'));
     }

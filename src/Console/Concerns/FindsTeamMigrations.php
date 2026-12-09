@@ -25,7 +25,7 @@ trait FindsTeamMigrations
     /**
      * Get the stubs to copy with the section of the status report each belongs to: the inheritance
      * column and the team role table for the application's own team table, and, with acl.tenant on,
-     * the tenant column for the permission and team tables and the unique keys it leads, and, with
+     * the tenant column of the team table and the partitioned permission tables, and, with
      * acl.workspace on, for the application's own workspace model, its parent, bounds and depth columns.
      *
      * The package's team, team role and workspace tables are migrations the package loads itself.
@@ -36,7 +36,7 @@ trait FindsTeamMigrations
     {
         return [
             ...(Teams::usesPackageModel() ? [] : ['add_team_inheritance' => StatusSection::General, 'create_acl_team_role_table' => StatusSection::General]),
-            ...(Teams::tenantColumn() !== null ? ['add_tenant_column' => StatusSection::Tenant, 'lead_tenant_unique_keys' => StatusSection::Tenant] : []),
+            ...(Teams::tenantColumn() !== null ? ['add_tenant_column' => StatusSection::Tenant, 'add_tenant_partition' => StatusSection::Tenant] : []),
             ...(Workspaces::enabled() && Workspaces::model() !== null && ! Workspaces::usesPackageModel() ? ['add_workspace_nested_set' => StatusSection::Workspace] : []),
         ];
     }

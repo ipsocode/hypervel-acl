@@ -50,8 +50,9 @@ return [
     | "teams_inherit_key" is the column of the team table that holds the key of the
     | team whose roles a team inherits. The package's team migration creates it under
     | this name, so set it before migrating and keep it the same afterwards.
-    | "tenant_foreign_key" is the column of the team table that holds the tenant a team
-    | belongs to; leave it null for a single tenant. A user is in one team per tenant.
+    | "tenant_foreign_key" is the column that holds the tenant of a team, and of every
+    | role, permission and assignment, which it partitions; it is required with
+    | acl.tenant on. A user is in one team per tenant.
     |
     */
 

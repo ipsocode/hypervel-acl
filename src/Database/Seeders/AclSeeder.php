@@ -117,12 +117,10 @@ abstract class AclSeeder extends Seeder
         $roles = array_map(fn (RoleDefinition $definition) => $definition->value, $definitions);
         $registrar = app(PermissionRegistrar::class);
 
-        $column = Teams::tenantColumn();
-        $owned = fn ($query) => $column === null ? $query : $query->where($column, Tenant::id());
+        // With acl.tenant on, the framework's partition keeps these queries to the current tenant.
+        Teams::withoutTeamRoles($registrar->getRoleClass()::query())->when(PermissionConfig::teamsEnabled(), fn ($query) => $query->whereNull($registrar->teamsKey))->whereNotIn('name', $roles)->get()->each->delete();
 
-        $owned(Teams::withoutTeamRoles($registrar->getRoleClass()::query()))->when(PermissionConfig::teamsEnabled(), fn ($query) => $query->whereNull($registrar->teamsKey))->whereNotIn('name', $roles)->get()->each->delete();
-
-        $owned($registrar->getPermissionClass()::query())->get()
+        $registrar->getPermissionClass()::query()->get()
             ->reject(fn ($permission) => isset($wanted[$permission->guard_name . "\0" . $permission->name]))
             ->each->delete();
     }

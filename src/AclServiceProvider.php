@@ -26,7 +26,6 @@ use Ipsocode\Acl\Events\OrgRoleAdding;
 use Ipsocode\Acl\Http\Middleware\ResolveAcl;
 use Ipsocode\Acl\Http\UiAssets;
 use Ipsocode\Acl\Listeners\EnsureOrgRolesAreUnrelated;
-use Ipsocode\Acl\Permission\TenantPermissionRegistrar;
 use Ipsocode\Acl\Support\Config;
 use Ipsocode\Acl\Support\Frontend;
 use Ipsocode\Acl\Support\Teams;
@@ -41,8 +40,13 @@ class AclServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(__DIR__ . '/../config/acl.php', 'acl');
 
-        // Unbound in the framework, so this replaces the auto-singleton every caller resolves.
-        $this->app->singleton(PermissionRegistrar::class, TenantPermissionRegistrar::class);
+        // The tenant is the framework's row partition: it scopes, stamps and caches every role,
+        // permission and assignment, and throws when no tenant is set.
+        $column = Teams::tenantColumn();
+
+        if ($column !== null) {
+            PermissionRegistrar::resolvePartitionUsing($column, static fn (): int|string|null => Tenant::id());
+        }
 
         $this->app->singleton(WorkspaceResolver::class, RequestWorkspaceResolver::class);
     }

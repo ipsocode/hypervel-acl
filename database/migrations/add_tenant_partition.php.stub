@@ -1,0 +1,190 @@
+<?php
+
+declare(strict_types=1);
+
+use Hypervel\Database\Migrations\Migration;
+use Hypervel\Database\Schema\Blueprint;
+use Hypervel\Permission\PermissionRegistrar;
+use Hypervel\Permission\Support\Config;
+use Hypervel\Support\Facades\DB;
+use Hypervel\Support\Facades\Schema;
+use Ipsocode\Acl\Support\Teams;
+
+return new class extends Migration {
+    /**
+     * Run outside a transaction: SQLite rebuilds a populated table only with its foreign keys off,
+     * which a transaction prevents. Each step is skipped once done, so a failed run can be run again.
+     */
+    public bool $withinTransaction = false;
+
+    /**
+     * Run the migrations.
+     *
+     * With acl.tenant on, gives the five permission tables the partitioned schema of the framework's
+     * row partitioning, whose partition is the tenant: acl.column_names.tenant_foreign_key, required
+     * and first in each primary and unique key, with foreign keys that keep every assignment in the
+     * tenant of its role and permission. The tables keep their key types and their rows: an
+     * assignment without a tenant, as an earlier version of this migration left them, takes the
+     * tenant of its role or permission. A step already done is skipped, so it runs on any of them.
+     *
+     * @throws RuntimeException when a role or permission has no tenant
+     */
+    public function up(): void
+    {
+        $tenant = Teams::tenantColumn();
+
+        if ($tenant === null) {
+            return;
+        }
+
+        $registrar = app(PermissionRegistrar::class);
+
+        $roles = Config::rolesTable();
+        $permissions = Config::permissionsTable();
+
+        // Each assignment table, with the key column and table of each record it assigns.
+        $assignments = [
+            Config::modelHasRolesTable() => [$registrar->pivotRole => $roles],
+            Config::modelHasPermissionsTable() => [$registrar->pivotPermission => $permissions],
+            Config::roleHasPermissionsTable() => [$registrar->pivotPermission => $permissions, $registrar->pivotRole => $roles],
+        ];
+
+        foreach ([$roles, $permissions, ...array_keys($assignments)] as $table) {
+            if (! Schema::hasColumn($table, $tenant)) {
+                Schema::table($table, static fn (Blueprint $blueprint) => $blueprint->string($tenant)->nullable());
+            }
+        }
+
+        foreach ($assignments as $table => $references) {
+            foreach ($references as $column => $records) {
+                $this->fillTenant($table, $column, $records, $tenant);
+            }
+        }
+
+        foreach ([$roles, $permissions, ...array_keys($assignments)] as $table) {
+            $this->requireTenant($table, $tenant);
+        }
+
+        foreach ([$roles, $permissions] as $table) {
+            $this->leadUniqueKeys($table, $tenant);
+        }
+
+        foreach ($assignments as $table => $references) {
+            $this->partitionAssignments($table, $tenant, $references, $table === Config::roleHasPermissionsTable());
+        }
+    }
+
+    /**
+     * Reverse the migrations.
+     *
+     * The tables are left partitioned: without the tenant in their keys, the names two tenants share
+     * would collide.
+     */
+    public function down(): void
+    {
+    }
+
+    /**
+     * Give the assignments without a tenant the tenant of the record they assign.
+     */
+    protected function fillTenant(string $table, string $column, string $records, string $tenant): void
+    {
+        $tenants = DB::table($records)->whereNotNull($tenant)->distinct()->pluck($tenant);
+
+        foreach ($tenants as $value) {
+            DB::table($table)
+                ->whereNull($tenant)
+                ->whereIn($column, DB::table($records)->where($tenant, $value)->select('id'))
+                ->update([$tenant => $value]);
+        }
+    }
+
+    /**
+     * Make the tenant column required, which a table with a row that has no tenant fails.
+     *
+     * @throws RuntimeException
+     */
+    protected function requireTenant(string $table, string $tenant): void
+    {
+        throw_if(DB::table($table)->whereNull($tenant)->exists(), RuntimeException::class, "Table [{$table}] has rows with no tenant in [{$tenant}]. Give each role and permission its tenant, or delete it, and run the migration again.");
+
+        foreach (Schema::getColumns($table) as $column) {
+            if ($column['name'] === $tenant && $column['nullable']) {
+                Schema::table($table, static fn (Blueprint $blueprint) => $blueprint->string($tenant)->nullable(false)->change());
+            }
+        }
+    }
+
+    /**
+     * Put the tenant first in the unique keys of a role or permission table, and add the unique key
+     * of the tenant and id that the assignments' foreign keys reference.
+     */
+    protected function leadUniqueKeys(string $table, string $tenant): void
+    {
+        $indexes = Schema::getIndexes($table);
+
+        Schema::table($table, static function (Blueprint $blueprint) use ($indexes, $tenant): void {
+            foreach ($indexes as $index) {
+                if ($index['unique'] && ! $index['primary'] && $index['columns'][0] !== $tenant) {
+                    $blueprint->dropUnique($index['name']);
+                    $blueprint->unique([$tenant, ...$index['columns']]);
+                }
+            }
+
+            if (! in_array([$tenant, 'id'], array_column($indexes, 'columns'), true)) {
+                $blueprint->unique([$tenant, 'id']);
+            }
+        });
+    }
+
+    /**
+     * Put the tenant first in an assignment table's primary key, index the assignments of a model
+     * by tenant, and reference each record by its tenant and key, so an assignment cannot link
+     * records of two tenants.
+     *
+     * The foreign keys come off first: MySQL refuses to drop a primary key one of them uses.
+     *
+     * @param array<string, string> $references
+     */
+    protected function partitionAssignments(string $table, string $tenant, array $references, bool $betweenRecords): void
+    {
+        $foreignKeys = array_filter(
+            Schema::getForeignKeys($table),
+            static fn (array $foreignKey) => isset($references[$foreignKey['columns'][0]]),
+        );
+
+        Schema::table($table, static function (Blueprint $blueprint) use ($foreignKeys): void {
+            // SQLite names no foreign key, and drops one by its columns.
+            foreach ($foreignKeys as $foreignKey) {
+                $blueprint->dropForeign($foreignKey['name'] ?? $foreignKey['columns']);
+            }
+        });
+
+        $indexes = Schema::getIndexes($table);
+
+        Schema::table($table, static function (Blueprint $blueprint) use ($indexes, $table, $tenant, $betweenRecords): void {
+            foreach ($indexes as $index) {
+                if ($index['primary'] && $index['columns'][0] !== $tenant) {
+                    $blueprint->dropPrimary($index['name']);
+                    $blueprint->primary([$tenant, ...$index['columns']], $index['name']);
+                }
+            }
+
+            // Generated names can exceed the identifier length MySQL and MariaDB allow.
+            $subject = "{$table}_partition_subject_index";
+
+            if (! $betweenRecords && ! in_array($subject, array_column($indexes, 'name'), true)) {
+                $blueprint->index([$tenant, 'model_type', Config::morphKey()], $subject);
+            }
+        });
+
+        Schema::table($table, static function (Blueprint $blueprint) use ($foreignKeys, $references, $tenant): void {
+            foreach ($foreignKeys as $foreignKey) {
+                $blueprint->foreign([$tenant, $foreignKey['columns'][0]])
+                    ->references([$tenant, 'id'])
+                    ->on($references[$foreignKey['columns'][0]])
+                    ->cascadeOnDelete();
+            }
+        });
+    }
+};
