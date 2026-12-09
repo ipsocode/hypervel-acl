@@ -5,13 +5,13 @@
 # Components also sets parallelism and scans stub files, for a monorepo whose source uses
 # BASE_PATH and Swoole's IDE helpers. src/ here uses neither, so neither is copied.
 includes:
-    # PHPStan support for Eloquent's forwarded builder and model methods, named scopes and
-    # the framework's helper functions. The split hypervel/database and hypervel/foundation
-    # packages register these through `extra.phpstan`, but development here installs the
-    # hypervel/components monorepo, whose root composer.json carries no such entry. So they
-    # are included by path, as components includes them itself.
-    - vendor/hypervel/components/src/database/extension.neon
-    - vendor/hypervel/components/src/foundation/extension.neon
+    # Hypervel's PHPStan extension (hypervel/phpstan, which hypervel/components replaces and
+    # ships at src/phpstan/), with the deprecation rules it bundles. The split package
+    # registers both through phpstan/extension-installer; development here installs the
+    # monorepo, whose root composer.json carries no `extra.phpstan` entry, and keeps the
+    # installer off, so both are included by path, as static-analysis.md says to without it.
+    - vendor/hypervel/components/src/phpstan/extension.neon
+    - vendor/phpstan/phpstan-deprecation-rules/rules.neon
     - phpstan-baseline.neon
 
 parameters:
