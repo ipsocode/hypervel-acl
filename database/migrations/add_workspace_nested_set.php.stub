@@ -14,10 +14,12 @@ return new class extends Migration {
     /**
      * Run the migrations.
      *
-     * Adds the parent column, and with acl.tenant on the tenant column, to the application's own
-     * workspace table, wherever either is missing. The parent holds the key of another row of
-     * the same table. No workspace is shared between tenants, so the tenant column is required,
-     * and a workspace already there, which would have no tenant, fails the migration.
+     * Makes the application's own workspace table a nested set, wherever a column is missing: the
+     * parent, which holds the key of another row of the same table, the bounds and the depth, and
+     * with acl.tenant on the tenant column. Then it computes the bounds of every tenant's tree from
+     * the parents. No workspace is shared between tenants, so the tenant column is required,
+     * and a workspace already there, which would have no tenant, fails the migration. The model
+     * must use HasNode, with the tenant column as its scope attribute.
      *
      * @throws RuntimeException when the workspace table already has rows and no tenant column
      */
@@ -44,6 +46,26 @@ return new class extends Migration {
             // SQLite cannot add a required column without a default: add it nullable, then require it.
             Schema::table($name, static fn (Blueprint $table) => $table->string($tenant)->nullable());
             Schema::table($name, static fn (Blueprint $table) => $table->string($tenant)->nullable(false)->change());
+        }
+
+        if (! Schema::hasColumn($name, '_lft')) {
+            $scopes = $tenant === null ? [] : [$tenant];
+
+            Schema::table($name, static function (Blueprint $table) use ($scopes): void {
+                $table->unsignedInteger('_lft')->default(0);
+                $table->unsignedInteger('_rgt')->default(0);
+                $table->unsignedSmallInteger('depth')->default(0);
+
+                $table->index([...$scopes, '_rgt']);
+                $table->index([...$scopes, '_lft', '_rgt']);
+                $table->index([...$scopes, 'parent_id', '_lft']);
+            });
+
+            $tenants = $tenant === null ? [null] : DB::table($name)->distinct()->pluck($tenant)->all();
+
+            foreach ($tenants as $value) {
+                $model::scoped($tenant === null ? [] : [$tenant => $value])->fixTree();
+            }
         }
     }
 

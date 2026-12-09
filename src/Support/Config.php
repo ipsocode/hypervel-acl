@@ -115,14 +115,6 @@ class Config
     }
 
     /**
-     * Get the column of the workspace model that holds the workspace it is beneath.
-     */
-    public static function workspaceParentColumn(): string
-    {
-        return self::repository()->string('acl.column_names.workspace_parent');
-    }
-
-    /**
      * Get the role model class of the permission config.
      *
      * It reads the repository, not the registrar, which may be resolving this class while it is built.

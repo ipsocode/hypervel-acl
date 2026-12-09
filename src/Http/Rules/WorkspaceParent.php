@@ -7,7 +7,6 @@ namespace Ipsocode\Acl\Http\Rules;
 use Closure;
 use Hypervel\Contracts\Validation\ValidationRule;
 use Ipsocode\Acl\Access\OrgRoles;
-use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tenant;
 use Ipsocode\Acl\Workspace;
 use Ipsocode\Acl\Workspaces\Reach;
@@ -43,13 +42,13 @@ class WorkspaceParent implements ValidationRule
             return;
         }
 
-        if (! $this->reach->within(Workspaces::query()->whereKey($value))->exists()) {
+        if (! $this->reach->within()->whereKey($value)->exists()) {
             $fail('The parent workspace is not one the org role covers.');
 
             return;
         }
 
-        if ($this->current !== null && in_array((string) $value, array_map('strval', [$this->current, ...Workspaces::descendantKeys([$this->current])]), true)) {
+        if ($this->current !== null && $this->reach->keysBeneath($this->current)->whereKey($value)->exists()) {
             $fail('A workspace cannot be beneath itself or a workspace beneath it.');
 
             return;
@@ -75,8 +74,8 @@ class WorkspaceParent implements ValidationRule
         $workspace = $orgs->workspaceColumn();
 
         return $orgs->rows(Tenant::id())
-            ->whereIn($workspace, [$current, ...Workspaces::descendantKeys([$current])])
-            ->whereIn($user, $orgs->rows(Tenant::id())->whereIn($workspace, Workspaces::ancestorKeys($parent))->select($user))
+            ->whereIn($workspace, $this->reach->keysBeneath($current))
+            ->whereIn($user, $orgs->rows(Tenant::id())->whereIn($workspace, $this->reach->keysAbove($parent))->select($user))
             ->exists();
     }
 }

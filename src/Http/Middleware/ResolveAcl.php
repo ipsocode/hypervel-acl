@@ -61,17 +61,13 @@ class ResolveAcl
                 Tenant::set($key);
             }
 
-            $memberships = $this->orgs->forUser($user, Tenant::id())
-                ->get([$this->orgs->roleName() . ' as team', $this->orgs->workspaceColumn() . ' as workspace'])
-                ->map(fn (stdClass $row): stdClass => (object) ['team' => $this->orgs->teamKey($row->team), 'workspace' => $row->workspace])
-                ->unique(fn (stdClass $row): string => $row->team . ':' . $row->workspace)
-                ->values();
-
             if (Workspaces::enabled()) {
-                [$workspace, $membership] = $this->workspace($request, $memberships);
+                [$workspace, $membership] = $this->workspace($request, $user);
 
                 Workspace::set($workspace);
             } else {
+                $memberships = $this->memberships($user);
+
                 abort_unless($memberships->unique('team')->count() === 1, 403, 'The user is not in exactly one team.');
 
                 /** @var stdClass $membership */
@@ -85,21 +81,42 @@ class ResolveAcl
     }
 
     /**
+     * Get the org roles of the user, one row per team and workspace.
+     *
+     * @return Collection<int, stdClass>
+     */
+    protected function memberships(Model $user): Collection
+    {
+        return $this->orgs->forUser($user, Tenant::id())
+            ->get([$this->orgs->roleName() . ' as team', $this->orgs->workspaceColumn() . ' as workspace'])
+            ->map(fn (stdClass $row): stdClass => (object) ['team' => $this->orgs->teamKey($row->team), 'workspace' => $row->workspace])
+            ->unique(fn (stdClass $row): string => $row->team . ':' . $row->workspace)
+            ->values();
+    }
+
+    /**
      * Get the workspace the request acts in, one an org role of the user covers, and that org role.
      *
-     * @param Collection<int, stdClass> $memberships
      * @return array{int|string, stdClass}
      */
-    protected function workspace(Request $request, Collection $memberships): array
+    protected function workspace(Request $request, Model $user): array
     {
-        abort_unless($memberships->isNotEmpty(), 403, 'The user holds no org role.');
+        $workspace = $this->resolver->resolve($request);
 
-        $workspace = $this->resolver->resolve($request) ?? ($memberships->count() === 1 ? $memberships->first()->workspace : Workspace::HOME);
+        if ($workspace === null) {
+            $memberships = $this->memberships($user);
 
-        // The workspace may come from the request, so it must exist before it is cached or kept in the session.
-        $membership = $this->reach->exists($workspace)
-            ? $memberships->first(fn (stdClass $row): bool => $this->reach->covers($row->workspace, $workspace))
-            : null;
+            abort_unless($memberships->isNotEmpty(), 403, 'The user holds no org role.');
+
+            $workspace = $memberships->count() === 1 ? $memberships->first()->workspace : Workspace::HOME;
+        }
+
+        $membership = $this->orgs->covering($user, Tenant::id(), $workspace);
+
+        // The home workspace covers all, so a workspace that does not exist must be refused apart: it may come from the request, and must not be cached or kept in the session.
+        if ($membership !== null && (string) $membership->workspace === (string) Workspace::HOME && ! $this->reach->exists($workspace)) {
+            $membership = null;
+        }
 
         if ($membership === null) {
             // A selection kept from before the user's org roles changed must not lock them out.

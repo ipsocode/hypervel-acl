@@ -140,6 +140,20 @@ enum KeyType: string
     }
 
     /**
+     * Add the nested set columns and indexes, with a parent column of this key type, to a table.
+     *
+     * @param list<string> $scopes
+     */
+    public function nestedSet(Blueprint $table, array $scopes = []): void
+    {
+        match ($this) {
+            self::Id => $table->nestedSet($scopes),
+            self::Uuid => $table->uuidNestedSet($scopes),
+            self::Ulid => $table->ulidNestedSet($scopes),
+        };
+    }
+
+    /**
      * Generate a new key, or null when the database assigns it.
      */
     public function newId(): ?string

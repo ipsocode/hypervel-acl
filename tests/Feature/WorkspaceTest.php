@@ -154,16 +154,32 @@ class WorkspaceTest extends WorkspaceTestCase
 
     public function testTheTreeAnswersAncestorsAndDescendants(): void
     {
-        $this->assertSame([$this->branchA->id, $this->north->id, $this->corporate->id], $this->branchA->ancestorKeys());
-        $this->assertEqualsCanonicalizing([$this->north->id, $this->branchA->id, $this->branchB->id, $this->south->id], $this->corporate->descendantKeys());
-        $this->assertSame($this->north->id, $this->branchA->parent->id);
-        $this->assertCount(2, $this->north->children);
-        $this->assertEqualsCanonicalizing([$this->north->id, $this->branchA->id, $this->branchB->id], AclWorkspace::under($this->north->id)->pluck('id')->all());
+        $reach = $this->app->make(Reach::class);
 
-        // A cycle written around the model ends the walk.
-        DB::table('acl_workspaces')->where('id', $this->corporate->id)->update(['parent_id' => $this->branchA->id]);
-        $this->assertCount(3, $this->branchA->ancestorKeys());
-        $this->assertCount(4, $this->corporate->descendantKeys());
+        $this->assertSame([$this->branchA->id, $this->north->id, $this->corporate->id], $reach->ancestorsOf($this->branchA->id));
+        $this->assertEqualsCanonicalizing([$this->corporate->id, $this->north->id, $this->branchA->id, $this->branchB->id, $this->south->id], $reach->beneath($this->corporate->id));
+        $this->assertSame($this->north->id, $this->branchA->parent->id);
+        $this->assertSame(2, $this->north->children()->count());
+        $this->assertEqualsCanonicalizing([$this->north->id, $this->branchA->id, $this->branchB->id], AclWorkspace::under($this->north->id)->pluck('id')->all());
+    }
+
+    public function testTheCoveringOrgRoleIsFoundWithOneQueryAndNoCacheRead(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $ops->syncTeamRoles(['editor']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->north->id);
+
+        $queries = [];
+        DB::listen(function ($query) use (&$queries): void {
+            $queries[] = $query->sql;
+        });
+
+        $this->requestIn($user, $this->branchA->id);
+
+        $this->assertSame([], array_filter($queries, fn (string $sql): bool => str_contains($sql, 'from "cache"')));
+        $this->assertCount(1, array_filter($queries, fn (string $sql): bool => str_contains($sql, 'model_has_roles')));
+        $this->assertSame($this->north->id, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
     }
 
     public function testAnOrgRoleAppliesInItsWorkspaceAndBeneath(): void
@@ -408,7 +424,8 @@ class WorkspaceTest extends WorkspaceTestCase
 
             $writes = 0;
             DB::listen(function ($query) use (&$writes): void {
-                $writes += preg_match('/^(insert|delete|update|savepoint|begin)/i', $query->sql);
+                // The tree lock is a row of the database cache store, not a write the move makes for its teams.
+                $writes += str_contains($query->sql, 'cache_locks') ? 0 : preg_match('/^(insert|delete|update|savepoint|begin)/i', $query->sql);
             });
 
             $this->branchB->update(['parent_id' => $this->south->id]);
@@ -435,14 +452,11 @@ class WorkspaceTest extends WorkspaceTestCase
         $this->assertSame(0, $writes);
     }
 
-    public function testAddingAUserInACachedWorkspaceRunsNoAncestorQuery(): void
+    public function testAddingAUserReadsTheTreeInOneQueryPerLookup(): void
     {
         $ops = AclTeam::create(['name' => 'Ops']);
         $ops->syncTeamRoles(['editor']);
         $user = User::factory()->create();
-
-        $grammar = DB::connection()->getQueryGrammar();
-        $walk = 'select ' . $grammar->wrap(Workspaces::parentColumn()) . ' from ' . $grammar->wrapTable((new AclWorkspace)->getTable());
 
         $queries = [];
         DB::listen(function ($query) use (&$queries): void {
@@ -451,15 +465,11 @@ class WorkspaceTest extends WorkspaceTestCase
 
         $ops->addUser($user, $this->branchB->id);
 
-        $this->assertNotEmpty(array_filter($queries, fn (string $sql): bool => str_contains($sql, $walk)));
+        $tree = array_filter($queries, fn (string $sql): bool => str_contains($sql, '"_n"."_rgt"') || str_contains($sql, '"parent_id" from'));
 
-        $queries = [];
-        $this->app->make(Reach::class)->ancestorsOf($this->branchA->id);
-        $queries = [];
-
-        $ops->addUser(User::factory()->create(), $this->branchA->id);
-
-        $this->assertSame([], array_filter($queries, fn (string $sql): bool => str_contains($sql, $walk)));
+        // The unrelated check reads the workspaces above and beneath with one comparison each, and no query walks a level.
+        $this->assertSame([], array_filter($queries, fn (string $sql): bool => str_contains($sql, 'select "parent_id" from')));
+        $this->assertLessThanOrEqual(1, count($tree));
     }
 
     public function testANewWorkspaceIsCoveredByTheOrgRolesAboveIt(): void

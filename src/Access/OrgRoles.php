@@ -13,6 +13,8 @@ use Hypervel\Support\Facades\DB;
 use Ipsocode\Acl\Contracts\Team;
 use Ipsocode\Acl\Support\Config as AclConfig;
 use Ipsocode\Acl\Support\Teams;
+use Ipsocode\Acl\Workspaces\Reach;
+use stdClass;
 
 /**
  * The org roles: the assignments of team roles to users, one `model_has_roles` row per guard of
@@ -20,7 +22,7 @@ use Ipsocode\Acl\Support\Teams;
  */
 class OrgRoles
 {
-    public function __construct(protected PermissionRegistrar $registrar)
+    public function __construct(protected PermissionRegistrar $registrar, protected Reach $reach)
     {
     }
 
@@ -55,6 +57,24 @@ class OrgRoles
         return $this->rows($tenant)
             ->where(Config::modelHasRolesTable() . '.model_type', $user->getMorphClass())
             ->where($this->userColumn(), $user->getKey());
+    }
+
+    /**
+     * Get the org role of a user held in the workspace or above it, with the key of its team and the workspace it is held in.
+     *
+     * The tree answers it in one query, from the bounds. The org roles of a user never reference each
+     * other, so at most one covers a workspace.
+     */
+    public function covering(Model $user, int|string|null $tenant, int|string $workspace): ?stdClass
+    {
+        $query = $this->forUser($user, $tenant);
+
+        $this->reach->whereCovering($query, $this->workspaceColumn(), $workspace);
+
+        /** @var null|stdClass $row */
+        $row = $query->first([$this->roleName() . ' as team', $this->workspaceColumn() . ' as workspace']);
+
+        return $row === null ? null : (object) ['team' => $this->teamKey($row->team), 'workspace' => $row->workspace];
     }
 
     /**

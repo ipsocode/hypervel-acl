@@ -4,29 +4,25 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Workspaces;
 
-use Closure;
-use Hypervel\Contracts\Cache\Repository as CacheRepository;
 use Hypervel\Database\Eloquent\Builder;
 use Hypervel\Database\Eloquent\Model;
 use Hypervel\Database\Eloquent\Relations\Relation;
+use Hypervel\Database\Query\Builder as QueryBuilder;
+use Hypervel\NestedSet\Eloquent\QueryBuilder as NestedSetBuilder;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Permission\Support\Config;
 use Hypervel\Support\Facades\DB;
 use Ipsocode\Acl\Models\AclWorkspace;
-use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Support\Workspaces;
-use Ipsocode\Acl\Tenant;
 use Ipsocode\Acl\Workspace;
 
 /**
  * Where an org role applies: the workspace it is held in and every workspace beneath it, the
- * home workspace being above all. A workspace's tenant and ancestors are cached until the tree changes.
+ * home workspace being above all. Ancestors and descendants are read from the tree's bounds.
  */
 class Reach
 {
-    public const CACHE_KEY_PREFIX = 'acl:workspace-entry:';
-
-    public function __construct(protected CacheRepository $cache, protected PermissionRegistrar $registrar)
+    public function __construct(protected PermissionRegistrar $registrar)
     {
     }
 
@@ -37,7 +33,19 @@ class Reach
      */
     public function ancestorsOf(int|string $workspace): array
     {
-        return $this->entry($workspace)['ancestors'] ?? [$workspace];
+        if ((string) $workspace === (string) Workspace::HOME || Workspaces::model() === null) {
+            return [$workspace];
+        }
+
+        $query = Workspaces::scoped()->whereAncestorOrSelf($workspace);
+
+        /** @var string $keyName */
+        $keyName = $query->getModel()->getKeyName();
+
+        /** @var list<int|string> $keys */
+        $keys = $query->orderByDesc('depth')->pluck($keyName)->all();
+
+        return $keys;
     }
 
     /**
@@ -50,9 +58,7 @@ class Reach
             return true;
         }
 
-        $entry = $this->entry($workspace);
-
-        return $entry !== null && (Tenant::id() === null || (string) $entry['tenant'] === (string) Tenant::id());
+        return Workspaces::query()->whereKey($workspace)->exists();
     }
 
     /**
@@ -68,8 +74,15 @@ class Reach
      */
     public function covers(int|string $held, int|string $workspace): bool
     {
-        return (string) $held === (string) Workspace::HOME
-            || in_array((string) $held, array_map('strval', $this->ancestorsOf($workspace)), true);
+        if ((string) $held === (string) Workspace::HOME) {
+            return true;
+        }
+
+        if (Workspaces::model() === null) {
+            return (string) $held === (string) $workspace;
+        }
+
+        return Workspaces::scoped()->whereAncestorOrSelf($workspace)->whereKey($held)->exists();
     }
 
     /**
@@ -79,42 +92,99 @@ class Reach
      */
     public function beneath(int|string $workspace): array
     {
-        if ((string) $workspace === (string) Workspace::HOME) {
-            $query = Workspaces::query();
-
-            /** @var string $keyName */
-            $keyName = $query->getModel()->getKeyName();
-
-            return [Workspace::HOME, ...array_values($query->pluck($keyName)->all())];
+        if (Workspaces::model() === null) {
+            return [$workspace];
         }
 
-        return [$workspace, ...Workspaces::descendantKeys([$workspace])];
+        $home = (string) $workspace === (string) Workspace::HOME;
+        $query = $home ? Workspaces::query() : Workspaces::whereBeneath(Workspaces::scoped(), $workspace);
+
+        /** @var string $keyName */
+        $keyName = $home ? $query->getModel()->getKeyName() : $query->getModel()->getQualifiedKeyName();
+
+        return [...($home ? [Workspace::HOME] : []), ...array_values($query->pluck($keyName)->all())];
+    }
+
+    /**
+     * Limit a query on a column that holds workspace keys to the workspace and the ones beneath it, in the query itself.
+     *
+     * The home workspace is not one: a caller acting in it has no limit to apply.
+     */
+    public function whereBeneath(QueryBuilder $query, string $column, int|string $workspace): QueryBuilder
+    {
+        return Workspaces::model() === null
+            ? $query->where($column, $workspace)
+            : $query->whereIn($column, $this->keysBeneath($workspace));
+    }
+
+    /**
+     * Limit a query on a column that holds workspace keys to the ones an org role held there covers
+     * the workspace from: the home workspace, the workspace itself and the ones above it.
+     */
+    public function whereCovering(QueryBuilder $query, string $column, int|string $workspace): QueryBuilder
+    {
+        if (Workspaces::model() === null) {
+            return $query->whereIn($column, [Workspace::HOME, $workspace]);
+        }
+
+        return $query->where(fn (QueryBuilder $inner) => $inner
+            ->where($column, Workspace::HOME)
+            ->orWhereIn($column, $this->keysAbove($workspace)));
+    }
+
+    /**
+     * Limit a query on a column that holds workspace keys to the ones an org role held in the workspace
+     * would clash with: the home workspace, the workspace itself, the ones above it and the ones beneath it.
+     */
+    public function whereRelated(QueryBuilder $query, string $column, int|string $workspace): QueryBuilder
+    {
+        if (Workspaces::model() === null) {
+            return $query->whereIn($column, [Workspace::HOME, $workspace]);
+        }
+
+        return $query->where(fn (QueryBuilder $inner) => $inner
+            ->where($column, Workspace::HOME)
+            ->orWhereIn($column, $this->keysAbove($workspace))
+            ->orWhereIn($column, $this->keysBeneath($workspace)));
+    }
+
+    /**
+     * Start a query for the keys of a workspace and the ones above it.
+     *
+     * @return Builder<Model>
+     */
+    public function keysAbove(int|string $workspace): Builder
+    {
+        $query = Workspaces::scoped()->whereAncestorOrSelf($workspace);
+
+        return $query->select($query->getModel()->getKeyName());
+    }
+
+    /**
+     * Start a query for the keys of a workspace and the ones beneath it.
+     *
+     * @return Builder<Model>
+     */
+    public function keysBeneath(int|string $workspace): Builder
+    {
+        $query = Workspaces::whereBeneath(Workspaces::scoped(), $workspace);
+
+        return $query->select($query->getModel()->getQualifiedKeyName());
     }
 
     /**
      * Limit a workspace query to the workspace the request acts in and the ones beneath it; the
-     * home workspace covers the whole tree, so its query is left as it is.
+     * home workspace covers the whole tree.
      *
-     * @param Builder<Model> $query
-     * @return Builder<Model>
+     * @return NestedSetBuilder<Model>
      */
-    public function within(Builder $query): Builder
+    public function within(): NestedSetBuilder
     {
-        return (string) Workspace::id() === (string) Workspace::HOME ? $query : $query->whereKey($this->beneath(Workspace::id()));
+        return (string) Workspace::id() === (string) Workspace::HOME ? Workspaces::scoped() : Workspaces::whereBeneath(Workspaces::scoped(), Workspace::id());
     }
 
     /**
-     * Forget the cached ancestors of a workspace and of the ones beneath it after it moved.
-     *
-     * @param AclWorkspace $workspace
-     */
-    public function workspaceChanged(Model $workspace): void
-    {
-        $this->forget([$workspace->getKey(), ...Workspaces::descendantKeys([$workspace->getKey()])]);
-    }
-
-    /**
-     * Delete the org roles, other assignments and own roles of a workspace about to be deleted, and forget what was cached for it.
+     * Delete the org roles, other assignments and own roles of a workspace about to be deleted.
      *
      * Run it inside the delete's transaction: the workspace may still refuse to go.
      *
@@ -122,8 +192,6 @@ class Reach
      */
     public function workspaceRemoved(Model $workspace): void
     {
-        $this->forget([$workspace->getKey()]);
-
         $key = $workspace->getKey();
         $roles = Config::modelHasRolesTable();
         $permissions = Config::modelHasPermissionsTable();
@@ -152,66 +220,5 @@ class Reach
         }
 
         $this->registrar->getRoleClass()::query()->where($this->registrar->teamsKey, $key)->get()->each->delete();
-    }
-
-    /**
-     * Get what is cached of a workspace, or null when it does not exist.
-     *
-     * Only a workspace that exists is kept: its key may come from a request.
-     *
-     * @return null|array{tenant: null|int|string, ancestors: list<int|string>}
-     */
-    protected function entry(int|string $workspace): ?array
-    {
-        if ((string) $workspace === (string) Workspace::HOME || Workspaces::model() === null) {
-            return null;
-        }
-
-        /** @var null|array{tenant: null|int|string, ancestors: list<int|string>} $entry */
-        $entry = $this->cache->get(self::CACHE_KEY_PREFIX . $workspace);
-
-        if ($entry !== null) {
-            return $entry;
-        }
-
-        $model = Workspaces::query()->withoutGlobalScope(Teams::TENANT_SCOPE)->whereKey($workspace)->first();
-
-        if ($model === null) {
-            return null;
-        }
-
-        $column = Teams::tenantColumn();
-        $entry = ['tenant' => $column === null ? null : $model->getAttribute($column), 'ancestors' => Workspaces::ancestorKeys($workspace)];
-
-        $this->cache->forever(self::CACHE_KEY_PREFIX . $workspace, $entry);
-
-        return $entry;
-    }
-
-    /**
-     * Forget the cached entries of the workspaces, again once the transaction they changed in is
-     * committed: a request in between may have cached the old tree.
-     *
-     * @param list<int|string> $workspaces
-     */
-    protected function forget(array $workspaces): void
-    {
-        $this->afterCommit(function () use ($workspaces): void {
-            foreach ($workspaces as $key) {
-                $this->cache->forget(self::CACHE_KEY_PREFIX . $key);
-            }
-        });
-    }
-
-    /**
-     * Run the callback now and again after the surrounding transaction commits.
-     *
-     * @param Closure(): mixed $callback
-     */
-    protected function afterCommit(Closure $callback): void
-    {
-        $callback();
-
-        DB::afterCommit($callback);
     }
 }

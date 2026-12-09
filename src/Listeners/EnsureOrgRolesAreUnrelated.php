@@ -8,7 +8,6 @@ use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Events\OrgRoleAdding;
 use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Support\Teams;
-use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Workspace;
 use Ipsocode\Acl\Workspaces\Reach;
 
@@ -30,20 +29,12 @@ class EnsureOrgRolesAreUnrelated
             // The same team in the same workspace is added again, not a second org role.
             ->whereNot(fn ($query) => $query
                 ->where($this->orgs->roleName(), Teams::roleName($event->team))
-                ->where($this->orgs->workspaceColumn(), $event->workspace))
-            ->distinct()
-            ->pluck($this->orgs->workspaceColumn())
-            ->map(fn (int|string $workspace): string => (string) $workspace)
-            ->all();
+                ->where($this->orgs->workspaceColumn(), $event->workspace));
 
-        $related = [
-            (string) Workspace::HOME,
-            ...array_map('strval', $this->reach->ancestorsOf($event->workspace)),
-            ...array_map('strval', Workspaces::descendantKeys([$event->workspace])),
-        ];
-
-        if ((string) $event->workspace === (string) Workspace::HOME ? $held !== [] : array_intersect($held, $related) !== []) {
-            throw new UserAlreadyInTeam('A user cannot hold org roles in workspaces that reference each other.');
+        if ((string) $event->workspace !== (string) Workspace::HOME) {
+            $this->reach->whereRelated($held, $this->orgs->workspaceColumn(), $event->workspace);
         }
+
+        throw_if($held->exists(), UserAlreadyInTeam::class, 'A user cannot hold org roles in workspaces that reference each other.');
     }
 }

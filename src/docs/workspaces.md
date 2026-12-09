@@ -20,9 +20,20 @@ Workspaces are optional. With `acl.workspace` off, nothing described here exists
 
 Set `acl.workspace` to `true`, and set `permission.teams` to `true` and `permission.models.team` to the workspace model (`Ipsocode\Acl\Models\AclWorkspace`, or your own), or to `null` for flat workspaces. The team column of `model_has_roles`, `permission.column_names.team_foreign_key`, then holds a workspace's key. `acl.models.team` is the package's own team model, `Ipsocode\Acl\Models\AclTeam`, unless you name yours.
 
-Workspaces are flat by default: your application identifies them itself, and an org role applies only in its own workspace. To arrange them as a tree, set `acl.models.workspace` to `Ipsocode\Acl\Models\AclWorkspace`, or to your own model with a parent column (`parent_id`, or the name in `acl.column_names.workspace_parent`). An org role then also applies in every workspace beneath its own.
+Workspaces are flat by default: your application identifies them itself, and an org role applies only in its own workspace. To arrange them as a tree, set `acl.models.workspace` to `Ipsocode\Acl\Models\AclWorkspace`, or to your own model, which must use the `Hypervel\NestedSet\HasNode` trait. An org role then also applies in every workspace beneath its own.
 
 An org role is one assignment of the team's role in `model_has_roles`, with the workspace as its team key. With workspaces off, every org role is held in the home workspace, and a user holds one.
+
+<a name="the-workspace-tree"></a>
+## The Workspace Tree
+
+The tree is a [nested set](https://hypervel.org/docs/nested-set): every workspace carries `_lft`, `_rgt`, `depth` and `parent_id` columns, so the workspaces above or beneath one are found with a single indexed comparison, and the package keeps no cache of the tree. With `acl.tenant` on, each tenant has a tree of its own, and a workspace cannot be moved beneath another tenant's.
+
+Change workspaces through the model, as the nested set requires: a raw query that moves or deletes a row leaves the tree broken. The package serializes every create, move and delete of a tenant's tree with a cache lock and runs it in one transaction. `php artisan acl:status` reports a tree that has errors, and `AclWorkspace::fixTree()` repairs it.
+
+If you use your own workspace model, add `HasNode` to it and name the tenant column in `getScopeAttributes()` when tenants are on. Publish the `add_workspace_nested_set` migration with `acl:setup`: it adds the missing columns and indexes and computes the bounds of every tenant's tree from the parents already stored.
+
+Until the home workspace becomes a workspace of its own, an org role held in it still covers every workspace of the tenant.
 
 <a name="the-home-workspace-and-globals-team"></a>
 ## The Home Workspace and Globals Team

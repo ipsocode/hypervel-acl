@@ -6,10 +6,10 @@ namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Contracts\Foundation\Application;
 use Hypervel\Http\Request;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Http\Middleware\ResolveAcl;
 use Ipsocode\Acl\Models\AclTeam;
-use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tests\WorkspaceTestCase;
 use Ipsocode\Acl\Workspace;
 use Ipsocode\Acl\Workspaces\Reach;
@@ -28,8 +28,10 @@ class FlatWorkspaceTest extends WorkspaceTestCase
 
     public function testFlatWorkspacesAreKeysTheApplicationIdentifies(): void
     {
-        $this->assertSame(['berlin'], Workspaces::ancestorKeys('berlin'));
-        $this->assertSame([], Workspaces::descendantKeys(['berlin']));
+        $reach = $this->app->make(Reach::class);
+
+        $this->assertSame(['berlin'], $reach->ancestorsOf('berlin'));
+        $this->assertSame(['berlin'], $reach->beneath('berlin'));
     }
 
     public function testAnOrgRoleCoversOnlyItsOwnWorkspace(): void
@@ -55,6 +57,19 @@ class FlatWorkspaceTest extends WorkspaceTestCase
         $this->expectException(UserAlreadyInTeam::class);
 
         $sales->addUser($user, 'berlin');
+    }
+
+    public function testTheOrgRolesBeneathAFlatWorkspaceAreThoseHeldInIt(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $orgs = $this->app->make(OrgRoles::class);
+
+        $ops->addUser(User::factory()->create(), 'berlin');
+        $ops->addUser(User::factory()->create(), 'paris');
+
+        $berlin = $this->app->make(Reach::class)->whereBeneath($orgs->forTeam($ops), $orgs->workspaceColumn(), 'berlin');
+
+        $this->assertSame(1, $berlin->count());
     }
 
     public function testRolesApplyInTheWorkspaceTheRequestNames(): void

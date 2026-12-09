@@ -134,17 +134,36 @@ class TeamStubsTest extends TestCase
         $this->stub('add_tenant_column')->up();
     }
 
-    public function testTheWorkspaceParentStubRequiresATenant(): void
+    public function testTheWorkspaceNestedSetStubRequiresATenant(): void
     {
         $this->appWorkspaces();
 
-        $this->stub('add_workspace_parent')->up();
+        $this->stub('add_workspace_nested_set')->up();
 
         $this->assertTrue($this->nullable('acl_workspaces', 'parent_id'));
         $this->assertFalse($this->nullable('acl_workspaces', 'tenant'));
     }
 
-    public function testTheWorkspaceParentStubRefusesWorkspacesThatWouldHaveNoTenant(): void
+    public function testTheWorkspaceNestedSetStubComputesTheBoundsOfEveryTenantsTree(): void
+    {
+        $this->appWorkspaces();
+        Schema::table('acl_workspaces', fn (Blueprint $table) => $table->string('tenant') && $table->unsignedBigInteger('parent_id')->nullable());
+        DB::table('acl_workspaces')->insert([
+            ['id' => 1, 'name' => 'Corporate', 'tenant' => 'acme', 'parent_id' => null],
+            ['id' => 2, 'name' => 'North', 'tenant' => 'acme', 'parent_id' => 1],
+            ['id' => 3, 'name' => 'Corporate', 'tenant' => 'globex', 'parent_id' => null],
+        ]);
+
+        $this->stub('add_workspace_nested_set')->up();
+
+        foreach (['acme', 'globex'] as $tenant) {
+            $this->assertSame(0, AppWorkspace::scoped(['tenant' => $tenant])->getTotalErrors());
+        }
+
+        $this->assertSame([1, 2], AppWorkspace::scoped(['tenant' => 'acme'])->whereDescendantOrSelf(1)->orderBy('id')->pluck('id')->all());
+    }
+
+    public function testTheWorkspaceNestedSetStubRefusesWorkspacesThatWouldHaveNoTenant(): void
     {
         $this->appWorkspaces();
         DB::table('acl_workspaces')->insert(['name' => 'Branch']);
@@ -152,7 +171,7 @@ class TeamStubsTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Table [acl_workspaces] already has rows, which would have no tenant.');
 
-        $this->stub('add_workspace_parent')->up();
+        $this->stub('add_workspace_nested_set')->up();
     }
 
     public function testEnablingTenantsOnAnExistingInstallLetsMembersBeAddedAndResolved(): void

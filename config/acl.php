@@ -18,8 +18,8 @@ return [
     | config and turn its teams on.
     |
     | "workspace" is the model of the workspace tree, used when "workspace" below is
-    | true: either the package's Ipsocode\Acl\Models\AclWorkspace or your own with a
-    | parent column. Leave it null for flat workspaces the application identifies itself.
+    | true: either the package's Ipsocode\Acl\Models\AclWorkspace or your own, which
+    | must use Hypervel\NestedSet\HasNode. Leave it null for flat workspaces the application identifies itself.
     |
     */
 
@@ -47,8 +47,6 @@ return [
     | Column Names
     |--------------------------------------------------------------------------
     |
-    | "workspace_parent" is the column of the workspace model that holds the workspace
-    | it is beneath.
     | "teams_inherit_key" is the column of the team table that holds the key of the
     | team whose roles a team inherits. The package's team migration creates it under
     | this name, so set it before migrating and keep it the same afterwards.
@@ -58,7 +56,6 @@ return [
     */
 
     'column_names' => [
-        'workspace_parent' => 'parent_id',
         'teams_inherit_key' => 'inherit_id',
         'tenant_foreign_key' => null,
     ],

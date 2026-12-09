@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Http\Controllers;
 
-use Hypervel\Database\Eloquent\Builder;
 use Hypervel\Database\Eloquent\Model;
 use Hypervel\Http\Request;
+use Hypervel\NestedSet\Eloquent\QueryBuilder;
 use Hypervel\Routing\Controller;
 use Ipsocode\Acl\Http\Requests\WorkspaceRequest;
 use Ipsocode\Acl\Http\Resources\WorkspaceResource;
@@ -27,14 +27,14 @@ class WorkspaceController extends Controller
         $query = $this->workspaces();
 
         if ($request->string('under')->isNotEmpty()) {
-            $query->whereKey(Workspaces::subtreeKeys($request->string('under')->toString()));
+            Workspaces::whereBeneath($query, $request->string('under')->toString());
         }
 
         if ($request->query('kind') !== null) {
-            $query->where('kind', $request->query('kind'));
+            $query->where($query->qualifyColumn('kind'), $request->query('kind'));
         }
 
-        return WorkspaceResource::collection($query->orderBy('name')->get())->response();
+        return WorkspaceResource::collection($query->orderBy($query->qualifyColumn('name'))->get())->response();
     }
 
     public function store(WorkspaceRequest $request): Response
@@ -49,7 +49,7 @@ class WorkspaceController extends Controller
         /** @var AclWorkspace $workspace */
         $workspace = $this->workspaces()->findOrFail($aclWorkspace);
 
-        return (new WorkspaceResource($workspace))->additional(['ancestors' => $workspace->ancestorKeys()])->response();
+        return (new WorkspaceResource($workspace))->additional(['ancestors' => $this->reach->ancestorsOf($workspace->getKey())])->response();
     }
 
     public function update(WorkspaceRequest $request, int|string $aclWorkspace): Response
@@ -80,10 +80,10 @@ class WorkspaceController extends Controller
     /**
      * Get the workspaces of the tenant beneath the one the request acts in.
      *
-     * @return Builder<Model>
+     * @return QueryBuilder<Model>
      */
-    protected function workspaces(): Builder
+    protected function workspaces(): QueryBuilder
     {
-        return $this->reach->within(Workspaces::query());
+        return $this->reach->within();
     }
 }

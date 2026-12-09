@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Contracts\Foundation\Application;
+use Hypervel\Database\Eloquent\ModelNotFoundException;
+use Hypervel\Support\Facades\DB;
 use Ipsocode\Acl\Models\AclWorkspace;
 use Ipsocode\Acl\Tenant;
 use Ipsocode\Acl\Tests\WorkspaceTestCase;
@@ -40,5 +42,39 @@ class WorkspaceTenantTest extends WorkspaceTestCase
         $this->expectException(LogicException::class);
 
         AclWorkspace::create(['name' => 'Shared']);
+    }
+
+    public function testWorkspacesBeneathOneAreFoundWithinItsTenantsTree(): void
+    {
+        $top = Tenant::run('acme', fn () => AclWorkspace::create(['name' => 'Top']));
+        $child = Tenant::run('acme', fn () => AclWorkspace::create(['name' => 'Child', 'parent_id' => $top->id]));
+
+        $beneath = Tenant::run('acme', fn () => $this->app->make(Reach::class)->beneath($top->id));
+        $other = Tenant::run('other', fn () => $this->app->make(Reach::class)->beneath($top->id));
+
+        $this->assertEqualsCanonicalizing([$top->id, $child->id], $beneath);
+        $this->assertSame([], $other);
+    }
+
+    public function testAWorkspaceCannotBeMovedBeneathAnotherTenantsWorkspace(): void
+    {
+        $ours = Tenant::run('acme', fn () => AclWorkspace::create(['name' => 'Ours']));
+        $theirs = Tenant::run('other', fn () => AclWorkspace::create(['name' => 'Theirs']));
+
+        $this->expectException(ModelNotFoundException::class);
+
+        Tenant::run('acme', fn () => $ours->update(['parent_id' => $theirs->id]));
+    }
+
+    public function testEachTenantsTreeIsCheckedOnItsOwn(): void
+    {
+        $top = Tenant::run('acme', fn () => AclWorkspace::create(['name' => 'Top']));
+        Tenant::run('acme', fn () => AclWorkspace::create(['name' => 'Child', 'parent_id' => $top->id]));
+        Tenant::run('other', fn () => AclWorkspace::create(['name' => 'Top']));
+
+        DB::table('acl_workspaces')->where('tenant', 'other')->update(['_rgt' => 99]);
+
+        $this->assertSame(0, AclWorkspace::scoped(['tenant' => 'acme'])->getTotalErrors());
+        $this->assertGreaterThan(0, AclWorkspace::scoped(['tenant' => 'other'])->getTotalErrors());
     }
 }

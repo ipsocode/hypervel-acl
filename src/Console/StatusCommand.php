@@ -59,6 +59,10 @@ class StatusCommand extends Command
             $problems[] = [StatusSection::Tenant, 'acl.tenant is on but acl.column_names.tenant_foreign_key names no column.'];
         }
 
+        foreach ($this->workspaceTreeProblems() as $problem) {
+            $problems[] = [StatusSection::Workspace, $problem];
+        }
+
         $configured = Config::keyType();
         $actual = KeyType::fromPermissionsTable();
 
@@ -98,6 +102,38 @@ class StatusCommand extends Command
         }
 
         return $problems === [] ? self::SUCCESS : self::FAILURE;
+    }
+
+    /**
+     * Get the problems of the workspace trees: no nested set columns, or, for a tenant, a broken tree.
+     *
+     * @return list<string>
+     */
+    protected function workspaceTreeProblems(): array
+    {
+        if (! Workspaces::enabled() || Workspaces::model() === null) {
+            return [];
+        }
+
+        $table = (new (Workspaces::model()))->getTable();
+
+        if (! Schema::hasColumn($table, '_lft')) {
+            return ["The workspace table [{$table}] has no nested set columns: run the add_workspace_nested_set migration."];
+        }
+
+        $column = Teams::tenantColumn();
+        $tenants = $column === null ? [null] : Workspaces::query()->withoutGlobalScopes()->distinct()->pluck($column)->all();
+        $problems = [];
+
+        foreach ($tenants as $tenant) {
+            $errors = Workspaces::model()::scoped($column === null ? [] : [$column => $tenant])->getTotalErrors(); // @phpstan-ignore staticMethod.notFound (a workspace model uses HasNode)
+
+            if ($errors > 0) {
+                $problems[] = ($column === null ? 'The workspace tree' : "The workspace tree of tenant [{$tenant}]") . " has {$errors} errors: repair it with fixTree().";
+            }
+        }
+
+        return $problems;
     }
 
     /**

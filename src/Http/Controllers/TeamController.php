@@ -177,7 +177,7 @@ class TeamController extends Controller
      */
     protected function membersWithin(Team $team): QueryBuilder
     {
-        return $this->orgs->forTeam($team)->whereIn($this->orgs->workspaceColumn(), $this->reach->beneath(Workspace::id()));
+        return $this->reach->whereBeneath($this->orgs->forTeam($team), $this->orgs->workspaceColumn(), Workspace::id());
     }
 
     /**

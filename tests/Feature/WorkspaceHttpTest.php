@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Database\Eloquent\Model;
-use Hypervel\Database\QueryException;
 use Hypervel\Http\Request;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Permission\Support\Config;
@@ -180,14 +179,11 @@ class WorkspaceHttpTest extends WorkspaceTestCase
     public function testAWorkspaceThatDoesNotExistIsRefusedAndNotRemembered(): void
     {
         $this->withHeader('X-Workspace', '987654')->getJson('acl/teams')->assertForbidden();
-        $this->assertNull(cache()->get(Reach::CACHE_KEY_PREFIX . '987654'));
-
         $reach = $this->app->make(Reach::class);
 
-        $this->assertSame([987654], $reach->ancestorsOf(987654));
-        $this->assertNull(cache()->get(Reach::CACHE_KEY_PREFIX . '987654'));
+        $this->assertFalse($reach->exists(987654));
+        $this->assertSame([], $reach->ancestorsOf(987654));
         $this->assertSame([$this->north->id, $this->corporate->id], $reach->ancestorsOf($this->north->id));
-        $this->assertSame([$this->north->id, $this->corporate->id], cache()->get(Reach::CACHE_KEY_PREFIX . $this->north->id)['ancestors']);
     }
 
     public function testADeleteThatFailsKeepsTheWorkspacesAssignmentsAndRoles(): void
@@ -200,10 +196,14 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $assignments = DB::table(Config::modelHasRolesTable())->where('team_id', $this->north->id)->count();
         $this->assertGreaterThan(0, $assignments);
 
+        $failure = new RuntimeException('The delete was refused.');
+        AclWorkspace::deleting(static fn () => throw $failure);
+
         try {
             $this->north->delete();
-            $this->fail('The workspace has others beneath it.');
-        } catch (QueryException) {
+            $this->fail('The delete should have failed.');
+        } catch (RuntimeException $thrown) {
+            $this->assertSame($failure, $thrown);
             $this->assertSame($assignments, DB::table(Config::modelHasRolesTable())->where('team_id', $this->north->id)->count());
             $this->assertTrue(Role::query()->where('name', 'local')->exists());
         }
@@ -267,7 +267,7 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $real = $this->app->make(OrgRoles::class);
         $calls = 0;
 
-        $orgs = m::mock(OrgRoles::class, [$this->app->make(PermissionRegistrar::class)])->makePartial();
+        $orgs = m::mock(OrgRoles::class, [$this->app->make(PermissionRegistrar::class), $this->app->make(Reach::class)])->makePartial();
         $orgs->shouldReceive('remove')->andReturnUsing(function (Model $user, array $roles, int|string $workspace) use ($real, $failure, &$calls): void {
             if (++$calls === 2) {
                 throw $failure;
@@ -310,33 +310,6 @@ class WorkspaceHttpTest extends WorkspaceTestCase
 
         $sales->removeUser($user);
         $this->putJson("acl/workspaces/{$this->branch->id}", ['name' => 'Branch', 'parent_id' => $this->elsewhere->id])->assertOk();
-    }
-
-    public function testACachedWorkspaceNeedsNoQuery(): void
-    {
-        $reach = $this->app->make(Reach::class);
-        $reach->exists($this->north->id);
-
-        DB::enableQueryLog();
-        $reach->exists($this->north->id);
-        $reach->ancestorsOf($this->north->id);
-
-        $this->assertSame([], array_filter(DB::getQueryLog(), fn (array $query): bool => str_contains($query['query'], 'acl_workspaces')));
-    }
-
-    public function testTheCachedTreeIsForgottenAgainWhenTheTransactionCommits(): void
-    {
-        $reach = $this->app->make(Reach::class);
-        $reach->ancestorsOf($this->branch->id);
-
-        DB::transaction(function (): void {
-            $this->branch->update(['parent_id' => $this->corporate->id]);
-
-            // A request in the meantime reads the old parent and caches it.
-            cache()->forever(Reach::CACHE_KEY_PREFIX . $this->branch->id, ['tenant' => null, 'ancestors' => [$this->branch->id, $this->north->id, $this->corporate->id]]);
-        });
-
-        $this->assertSame([$this->branch->id, $this->corporate->id], $reach->ancestorsOf($this->branch->id));
     }
 
     public function testTheHomeWorkspaceRemovesEveryOrgRoleOfATeamWhenNoneIsNamed(): void
