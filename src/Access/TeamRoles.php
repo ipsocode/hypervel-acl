@@ -69,7 +69,7 @@ class TeamRoles
         $keys = Tenant::run($team->tenant(), fn () => Workspace::run(Workspace::HOME, fn () => Teams::withoutTeamRoles($roleClass::query())
             ->whereIn('name', $names)
             ->whereIn('guard_name', $guards)
-            ->where(fn ($query) => $query->whereNull($column)->orWhere($column, $team->getKey()))
+            ->when(Config::teamsEnabled(), fn ($query) => $query->where(fn ($inner) => $inner->whereNull($column)->orWhere($column, $team->getKey())))
             ->get()
             ->mapWithKeys(fn (Model $role): array => [$role->getAttribute('name') => $role->getKey()])
             ->all()));

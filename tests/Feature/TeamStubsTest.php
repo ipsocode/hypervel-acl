@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Tests\Feature;
 
+use Hypervel\Contracts\Foundation\Application;
 use Hypervel\Database\Schema\Blueprint;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\DB;
@@ -19,6 +20,13 @@ use Workbench\App\Models\User;
 
 class TeamStubsTest extends TestCase
 {
+    protected function defineEnvironment(Application $app): void
+    {
+        parent::defineEnvironment($app);
+
+        $app->get('config')->set('permission.teams', true);
+    }
+
     protected function appTeams(): void
     {
         config(['acl.models.team' => AppTeam::class, 'acl.tenant' => true, 'acl.column_names.tenant_foreign_key' => 'tenant']);
@@ -176,6 +184,8 @@ class TeamStubsTest extends TestCase
 
     public function testEnablingTenantsOnAnExistingInstallLetsMembersBeAddedAndResolved(): void
     {
+        // Workspaces are off, so the permissions team is the application's own.
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
         config(['acl.tenant' => true, 'acl.column_names.tenant_foreign_key' => 'tenant']);
         $this->stub('add_tenant_column')->up();
         $this->stub('lead_tenant_unique_keys')->up();

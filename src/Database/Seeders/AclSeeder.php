@@ -6,6 +6,7 @@ namespace Ipsocode\Acl\Database\Seeders;
 
 use Hypervel\Database\Seeder;
 use Hypervel\Permission\PermissionRegistrar;
+use Hypervel\Permission\Support\Config as PermissionConfig;
 use Ipsocode\Acl\Contracts\RoleDefinition;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Tenant;
@@ -119,7 +120,7 @@ abstract class AclSeeder extends Seeder
         $column = Teams::tenantColumn();
         $owned = fn ($query) => $column === null ? $query : $query->where($column, Tenant::id());
 
-        $owned(Teams::withoutTeamRoles($registrar->getRoleClass()::query()))->whereNull($registrar->teamsKey)->whereNotIn('name', $roles)->get()->each->delete();
+        $owned(Teams::withoutTeamRoles($registrar->getRoleClass()::query()))->when(PermissionConfig::teamsEnabled(), fn ($query) => $query->whereNull($registrar->teamsKey))->whereNotIn('name', $roles)->get()->each->delete();
 
         $owned($registrar->getPermissionClass()::query())->get()
             ->reject(fn ($permission) => isset($wanted[$permission->guard_name . "\0" . $permission->name]))

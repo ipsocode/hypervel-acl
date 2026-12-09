@@ -8,6 +8,7 @@ use Hypervel\Contracts\Foundation\Application;
 use Hypervel\Permission\PermissionServiceProvider;
 use Hypervel\Support\Facades\File;
 use Hypervel\Support\Facades\Schema;
+use Ipsocode\Acl\Support\Workspaces;
 use SplFileInfo;
 use Symfony\Component\Console\Input\InputInterface;
 
@@ -63,8 +64,8 @@ trait ChecksPermissionPackage
             return 'The permission config has no table names: run php artisan vendor:publish --tag=permission-config.';
         }
 
-        if (! $config->boolean('permission.teams')) {
-            return 'The permission package has teams off: set permission.teams to true, then run php artisan permission:setup-teams if the permission tables already exist.';
+        if (Workspaces::enabled() && ! $config->boolean('permission.teams')) {
+            return 'The permission package has teams off, which workspaces need: set permission.teams to true, then run php artisan permission:setup-teams if the permission tables already exist.';
         }
 
         if ($migrated && ! Schema::hasTable($config->string('permission.table_names.roles'))) {
@@ -88,8 +89,10 @@ trait ChecksPermissionPackage
 
         $config = $app->get('config');
 
+        $needsTeams = Workspaces::enabled() && ! $config->boolean('permission.teams');
+
         // @phpstan-ignore hypervel.untypedConfigRead (anything but a string means the config has no table names)
-        if (! is_string($config->get('permission.table_names.roles')) || ! $config->boolean('permission.teams')) {
+        if (! is_string($config->get('permission.table_names.roles')) || $needsTeams) {
             $published = false;
 
             if (! File::exists(config_path('permission.php'))) {
@@ -104,7 +107,7 @@ trait ChecksPermissionPackage
 
             $changed = $published;
 
-            if (! $config->boolean('permission.teams') && $this->confirm('Turn on teams in config/permission.php?', true)) {
+            if ($needsTeams && $this->confirm('Turn on teams in config/permission.php?', true)) {
                 $changed = $this->turnOnPermissionTeams() || $changed;
             }
 

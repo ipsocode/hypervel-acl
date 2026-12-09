@@ -52,7 +52,7 @@ class SupportTest extends TestCase
             $this->artisan('acl:make-seeder', ['name' => 'TmpForceSeeder', '--force' => true])->assertExitCode(0);
             $this->assertStringContainsString('extends BaseAclSeeder', file_get_contents($path));
 
-            config(['permission.teams' => false]);
+            config(['acl.workspace' => true, 'permission.teams' => false]);
             file_put_contents($path, 'edited');
             $this->artisan('acl:make-seeder', ['name' => 'TmpForceSeeder', '--force' => true])
                 ->expectsOutputToContain('permission:setup-teams')
@@ -76,7 +76,7 @@ class SupportTest extends TestCase
         config(['permission.models.team' => null, 'acl.models.team' => null]);
         (new AclServiceProvider($this->app))->assertTeamsConfigured();
 
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
 
         $this->expectException(LogicException::class);
         (new AclServiceProvider($this->app))->assertTeamsConfigured();
@@ -91,7 +91,7 @@ class SupportTest extends TestCase
 
     public function testAWebBootAlsoNeedsTeams(): void
     {
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
         $this->app->setRunningInConsole(false);
 
         try {

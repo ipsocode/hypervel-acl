@@ -18,6 +18,7 @@ abstract class WorkspaceTestCase extends TestCase
 
         $config = $app->get('config');
 
+        $config->set('permission.teams', true);
         $config->set('acl.workspace', true);
         $config->set('acl.models.workspace', AclWorkspace::class);
         $config->set('permission.models.team', AclWorkspace::class);

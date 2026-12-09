@@ -25,7 +25,7 @@ class StatusTest extends TestCase
 
     public function testStatusFailsWhenThePermissionPackageIsNotActive(): void
     {
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
 
         $this->artisan('acl:status')
             ->expectsOutputToContain('not active')
@@ -75,6 +75,7 @@ class StatusTest extends TestCase
             'acl.tenant' => true,
             'acl.column_names.tenant_foreign_key' => 'tenant',
             'acl.workspace' => true,
+            'permission.teams' => true,
         ]);
 
         $this->artisan('acl:status', ['--only' => ['tenant']])
@@ -119,7 +120,7 @@ class StatusTest extends TestCase
         $this->artisan('acl:status', ['--only' => ['tenant']])->expectsOutputToContain('names no column')->assertExitCode(1);
         $this->artisan('acl:status', ['--only' => ['workspace']])->doesntExpectOutputToContain('names no column')->assertExitCode(0);
 
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
         $this->artisan('acl:status', ['--only' => ['workspace']])->expectsOutputToContain('not active')->assertExitCode(1);
     }
 

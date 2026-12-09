@@ -13,6 +13,7 @@ use Hypervel\Support\Facades\DB;
 use Ipsocode\Acl\Contracts\Team;
 use Ipsocode\Acl\Support\Config as AclConfig;
 use Ipsocode\Acl\Support\Teams;
+use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Workspaces\Reach;
 use stdClass;
 
@@ -141,12 +142,19 @@ class OrgRoles
     }
 
     /**
-     * Run the callback with the workspace as the permissions team, which keeps the assignments an org role is.
+     * Run the callback with the workspace as the permissions team, which keeps the assignments an org role is; with workspaces off, as it is.
      *
      * @param callable(): mixed $callback
      */
     protected function inWorkspace(int|string $workspace, callable $callback): void
     {
+        // Without workspaces the permissions team is the application's own, or none: the package leaves it as it is.
+        if (! Workspaces::enabled()) {
+            $callback();
+
+            return;
+        }
+
         $previous = $this->registrar->getPermissionsTeamId();
 
         $this->registrar->setPermissionsTeamId($workspace);

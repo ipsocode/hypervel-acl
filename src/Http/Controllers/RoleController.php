@@ -8,6 +8,7 @@ use Hypervel\Database\Eloquent\Builder;
 use Hypervel\Http\Request;
 use Hypervel\Permission\Models\Role as BaseRole;
 use Hypervel\Permission\PermissionRegistrar;
+use Hypervel\Permission\Support\Config as PermissionConfig;
 use Hypervel\Routing\Controller;
 use Ipsocode\Acl\Http\Resources\RoleResource;
 use Ipsocode\Acl\Support\Teams;
@@ -39,7 +40,9 @@ class RoleController extends Controller
         $data = $request->validate(['name' => ['required', 'string'], 'guard_name' => ['sometimes', 'string']]);
 
         // A role made through the API is a system role: global, so every team can hold it.
-        $data[$this->registrar->teamsKey] = null;
+        if (PermissionConfig::teamsEnabled()) {
+            $data[$this->registrar->teamsKey] = null;
+        }
 
         return (new RoleResource($this->registrar->getRoleClass()::create($data)))->response()->setStatusCode(201);
     }

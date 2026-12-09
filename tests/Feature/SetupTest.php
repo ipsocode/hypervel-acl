@@ -102,6 +102,7 @@ class SetupTest extends TestCase
 
     public function testSetupAsksForTeamColumnsOnExistingPermissionTables(): void
     {
+        config(['acl.workspace' => true, 'permission.teams' => true]);
         $this->app->make(PermissionRegistrar::class)->teamsKey = 'missing_team_id';
 
         $this->artisan('acl:setup')->expectsOutputToContain('permission:setup-teams')->assertExitCode(1);
@@ -109,7 +110,7 @@ class SetupTest extends TestCase
 
     public function testSetupFailsWithAnActionableMessageWhenThePermissionPackageIsNotActive(): void
     {
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
         $this->artisan('acl:setup')
             ->expectsOutputToContain('set permission.teams to true, then run php artisan permission:setup-teams')
             ->expectsConfirmation('Publish the permission config now?', 'no')
@@ -240,7 +241,7 @@ class SetupTest extends TestCase
 
     public function testSetupPublishesThePermissionConfigAndTurnsOnItsTeams(): void
     {
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
         $path = config_path('permission.php');
 
         try {
@@ -280,7 +281,7 @@ class SetupTest extends TestCase
 
     public function testSetupNeverOffersThePermissionSetupUnderPretendOrNoInteraction(): void
     {
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
 
         $this->artisan('acl:setup', ['--pretend' => true])->expectsOutputToContain('permission:setup-teams')->assertExitCode(1);
         $this->artisan('acl:setup', ['--no-interaction' => true])->expectsOutputToContain('permission:setup-teams')->assertExitCode(1);

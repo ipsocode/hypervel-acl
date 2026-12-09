@@ -18,7 +18,7 @@ Workspaces are optional. With `acl.workspace` off, nothing described here exists
 <a name="configuration"></a>
 ## Configuration
 
-Set `acl.workspace` to `true`, and set `permission.teams` to `true` and `permission.models.team` to the workspace model (`Ipsocode\Acl\Models\AclWorkspace`, or your own), or to `null` for flat workspaces. The team column of `model_has_roles`, `permission.column_names.team_foreign_key`, then holds a workspace's key. `acl.models.team` is the package's own team model, `Ipsocode\Acl\Models\AclTeam`, unless you name yours.
+Set `acl.workspace` to `true`, which needs teams: set `permission.teams` to `true` and `permission.models.team` to the workspace model (`Ipsocode\Acl\Models\AclWorkspace`, or your own), or to `null` for flat workspaces. The team column of `model_has_roles`, `permission.column_names.team_foreign_key`, then holds a workspace's key. `acl.models.team` is the package's own team model, `Ipsocode\Acl\Models\AclTeam`, unless you name yours.
 
 Workspaces are flat by default: your application identifies them itself, and an org role applies only in its own workspace. To arrange them as a tree, set `acl.models.workspace` to `Ipsocode\Acl\Models\AclWorkspace`, or to your own model, which must use the `Hypervel\NestedSet\HasNode` trait. An org role then also applies in every workspace beneath its own.
 

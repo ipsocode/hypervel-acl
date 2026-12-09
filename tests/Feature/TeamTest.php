@@ -212,7 +212,8 @@ class TeamTest extends TestCase
         $this->nextRequest($user);
 
         $this->assertSame(0, $writes);
-        $this->assertSame(Workspace::HOME, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
+        // Without workspaces the permissions team is not the package's to set.
+        $this->assertNull($this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
     }
 
     public function testAnUnrelatedRoleAndPermissionSurviveEveryTeamChange(): void

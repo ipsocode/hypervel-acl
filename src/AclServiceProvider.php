@@ -121,7 +121,8 @@ class AclServiceProvider extends ServiceProvider
     }
 
     /**
-     * Require the framework's teams feature.
+     * Require the framework's teams feature when workspaces are on, which hold an org role as the team key,
+     * and with a workspace model, that the framework's team model is that model.
      *
      * @throws LogicException
      */
@@ -129,8 +130,16 @@ class AclServiceProvider extends ServiceProvider
     {
         $config = $this->app->get('config');
 
+        if (! Workspaces::enabled()) {
+            return;
+        }
+
         if (! $config->boolean('permission.teams')) {
-            throw new LogicException('ipsocode/hypervel-acl needs permission.teams set to true.');
+            throw new LogicException('acl.workspace is on, which needs permission.teams set to true.');
+        }
+
+        if (Workspaces::model() !== null && $config->nullableString('permission.models.team', null) !== Workspaces::model()) {
+            throw new LogicException('acl.workspace is on with a workspace model, which needs permission.models.team set to ' . Workspaces::model() . '.');
         }
     }
 
@@ -162,7 +171,7 @@ class AclServiceProvider extends ServiceProvider
             if ($event->input->hasParameterOption('--workspace')) {
                 $workspace = $event->input->getParameterOption('--workspace', null, true);
 
-                setPermissionsTeamId($workspace);
+                Workspaces::enabled() && setPermissionsTeamId($workspace);
 
                 // The workspace's tenant is read without the tenant scope, as the request resolver reads it.
                 $column = Teams::tenantColumn();

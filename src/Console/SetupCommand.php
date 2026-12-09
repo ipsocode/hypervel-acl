@@ -15,6 +15,7 @@ use Ipsocode\Acl\Console\Concerns\FindsTeamMigrations;
 use Ipsocode\Acl\Support\Config;
 use Ipsocode\Acl\Support\Frontend;
 use Ipsocode\Acl\Support\KeyType;
+use Ipsocode\Acl\Support\Workspaces;
 use Symfony\Component\Console\Input\InputInterface;
 
 use function Hypervel\Prompts\select;
@@ -43,7 +44,7 @@ class SetupCommand extends Command
         $teamKey = PermissionConfig::teamForeignKey();
         $roles = PermissionConfig::rolesTable();
 
-        if (Schema::hasTable($roles) && ! Schema::hasColumn($roles, $teamKey)) {
+        if (Workspaces::enabled() && Schema::hasTable($roles) && ! Schema::hasColumn($roles, $teamKey)) {
             $this->error('The permission tables have no team columns: run permission:setup-teams and migrate first.');
 
             return self::FAILURE;

@@ -202,6 +202,12 @@ trait IsTeam
         $orgs = app(OrgRoles::class);
 
         DB::transaction(function () use ($orgs, $user, $workspace): void {
+            if (! Workspaces::enabled()) {
+                $orgs->remove($user, app(TeamRoles::class)->of($this), Workspace::HOME);
+
+                return;
+            }
+
             /** @var list<int|string> $held */
             $held = $orgs->forTeam($this)
                 ->where(PermissionConfig::modelHasRolesTable() . '.model_type', $user->getMorphClass())

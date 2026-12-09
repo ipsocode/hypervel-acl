@@ -37,7 +37,8 @@ abstract class TestCase extends BaseTestCase
         $config = $app->get('config');
 
         $config->set('permission.events_enabled', true);
-        $config->set('permission.teams', true);
+        // Without workspaces the package needs no permission teams, so a test host has none unless it asks.
+        $config->set('permission.teams', false);
         $config->set('permission.models.team', null);
         $config->set('acl.models.team', AclTeam::class);
         $config->set('permission.models.role', Role::class);

@@ -8,12 +8,12 @@ use Hypervel\Contracts\Foundation\Application;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\Schema;
 use Ipsocode\Acl\Models\AclTeam;
-use Ipsocode\Acl\Tests\TestCase;
-use Ipsocode\Acl\Workspace;
+use Ipsocode\Acl\Support\Workspaces;
+use Ipsocode\Acl\Tests\WorkspaceTestCase;
 use Workbench\App\Models\User;
 use Workbench\Database\Seeders\AclSeeder;
 
-class PivotKeysTest extends TestCase
+class PivotKeysTest extends WorkspaceTestCase
 {
     protected function defineEnvironment(Application $app): void
     {
@@ -35,10 +35,10 @@ class PivotKeysTest extends TestCase
 
         $ops->addUser($user);
         $this->assertSame([$user->id], $ops->memberKeys());
-        $this->assertSame(['viewer'], $this->rolesOf($user, $ops));
+        $this->assertSame(['viewer'], $this->rolesOf($user, $ops, Workspaces::topKey()));
 
         $this->nextRequest($user);
-        $this->assertSame(Workspace::HOME, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
+        $this->assertSame(Workspaces::topKey(), $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
 
         $ops->removeUser($user);
         $this->assertSame([], $ops->memberKeys());

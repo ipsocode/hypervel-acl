@@ -20,7 +20,7 @@ class OrgRoleTest extends TestCase
         (new AclSeeder)->run();
     }
 
-    public function testAddingAUserWritesOneRowWithTheWorkspaceAsItsTeamKeyAndRemovingDeletesIt(): void
+    public function testAddingAUserWritesOneRowAndRemovingDeletesIt(): void
     {
         $ops = AclTeam::create(['name' => 'Ops']);
         $ops->syncTeamRoles(['editor']);
@@ -31,7 +31,7 @@ class OrgRoleTest extends TestCase
         $rows = DB::table('model_has_roles')->get();
 
         $this->assertCount(1, $rows);
-        $this->assertSame(Workspace::HOME, $rows[0]->team_id);
+        $this->assertObjectNotHasProperty('team_id', $rows[0]);
         $this->assertSame($user->id, $rows[0]->model_id);
         $this->assertSame(Teams::roleName($ops), $this->orgRoles($user)->value('roles.name'));
 

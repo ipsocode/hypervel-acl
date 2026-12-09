@@ -65,6 +65,7 @@ class ResolveAcl
                 [$workspace, $membership] = $this->workspace($request, $user);
 
                 Workspace::set($workspace);
+                $this->registrar->setPermissionsTeamId($membership->workspace);
             } else {
                 $memberships = $this->memberships($user);
 
@@ -73,8 +74,6 @@ class ResolveAcl
                 /** @var stdClass $membership */
                 $membership = $memberships->first();
             }
-
-            $this->registrar->setPermissionsTeamId($membership->workspace);
         }
 
         return $next($request);
@@ -88,8 +87,8 @@ class ResolveAcl
     protected function memberships(Model $user): Collection
     {
         return $this->orgs->forUser($user, Tenant::id())
-            ->get([$this->orgs->roleName() . ' as team', $this->orgs->workspaceColumn() . ' as workspace'])
-            ->map(fn (stdClass $row): stdClass => (object) ['team' => $this->orgs->teamKey($row->team), 'workspace' => $row->workspace])
+            ->get([$this->orgs->roleName() . ' as team', ...(Workspaces::enabled() ? [$this->orgs->workspaceColumn() . ' as workspace'] : [])])
+            ->map(fn (stdClass $row): stdClass => (object) ['team' => $this->orgs->teamKey($row->team), 'workspace' => $row->workspace ?? Workspace::HOME])
             ->unique(fn (stdClass $row): string => $row->team . ':' . $row->workspace)
             ->values();
     }
