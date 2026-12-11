@@ -10,6 +10,7 @@ use Hypervel\Http\Request;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Collection;
 use Ipsocode\Acl\Access\OrgRoles;
+use Ipsocode\Acl\Contracts\TenantResolver;
 use Ipsocode\Acl\Contracts\WorkspaceResolver;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Support\Workspaces;
@@ -27,6 +28,7 @@ class ResolveAcl
         protected PermissionRegistrar $registrar,
         protected OrgRoles $orgs,
         protected Reach $reach,
+        protected TenantResolver $tenants,
         protected WorkspaceResolver $resolver,
     ) {
     }
@@ -34,8 +36,8 @@ class ResolveAcl
     /**
      * Set the request's tenant, workspace and permissions team.
      *
-     * A signed-in user acts in their tenant, which with acl.tenant on the user model must name through
-     * HasTenant, else a LogicException is thrown, and a user without one is refused with 403. Without workspaces
+     * A signed-in user acts in the tenant the tenant resolver names, which with acl.tenant on needs the user model to
+     * use HasTenant, else a LogicException is thrown, and a user with no tenant at all is refused with 403. Without workspaces
      * they act as the one team of it they are a member of, else the request is refused. With
      * workspaces on, they act in the workspace the request names, else the one of their only org
      * role, else the home workspace, with the org role held there or above it; with none, the
@@ -53,12 +55,14 @@ class ResolveAcl
             // With tenants on, a request never runs unscoped: the user must name its tenant.
             throw_if($tenant !== null && ! method_exists($user, 'tenantKey'), LogicException::class, 'acl.tenant needs the user model to use the HasTenant trait.');
 
-            if (method_exists($user, 'tenantKey')) {
-                $key = $user->tenantKey();
+            if ($tenant !== null) {
+                $key = $this->tenants->resolve($request);
 
-                abort_if($tenant !== null && $key === null, 403, 'The user has no tenant.');
+                abort_if($key === null, 403, 'The user has no tenant.');
 
                 Tenant::set($key);
+            } elseif (method_exists($user, 'tenantKey')) {
+                Tenant::set($user->tenantKey());
             }
 
             if (Workspaces::enabled()) {

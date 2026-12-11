@@ -21,6 +21,7 @@ use Ipsocode\Acl\Access\TeamRoles;
 use Ipsocode\Acl\Console\MakeAclSeederCommand;
 use Ipsocode\Acl\Console\SetupCommand;
 use Ipsocode\Acl\Console\StatusCommand;
+use Ipsocode\Acl\Contracts\TenantResolver;
 use Ipsocode\Acl\Contracts\WorkspaceResolver;
 use Ipsocode\Acl\Events\OrgRoleAdding;
 use Ipsocode\Acl\Http\Middleware\ResolveAcl;
@@ -30,6 +31,7 @@ use Ipsocode\Acl\Support\Config;
 use Ipsocode\Acl\Support\Frontend;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Support\Workspaces;
+use Ipsocode\Acl\Tenants\RequestTenantResolver;
 use Ipsocode\Acl\Workspaces\RequestWorkspaceResolver;
 use LogicException;
 use Symfony\Component\Console\Input\InputOption;
@@ -46,6 +48,7 @@ class AclServiceProvider extends ServiceProvider
             PermissionRegistrar::resolvePartitionUsing($column, static fn (): int|string|null => Tenant::id());
         }
 
+        $this->app->singleton(TenantResolver::class, RequestTenantResolver::class);
         $this->app->singleton(WorkspaceResolver::class, RequestWorkspaceResolver::class);
     }
 

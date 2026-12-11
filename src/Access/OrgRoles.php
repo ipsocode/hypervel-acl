@@ -61,6 +61,26 @@ class OrgRoles
     }
 
     /**
+     * Get the tenants in which a user holds org roles, whichever tenant is current.
+     *
+     * @return list<int|string>
+     */
+    public function tenantsOf(Model $user): array
+    {
+        $column = Config::rolesTable() . '.' . Teams::tenantColumn();
+
+        /** @var list<int|string> */
+        return DB::table(Config::modelHasRolesTable())
+            ->join(Config::rolesTable(), Config::rolesTable() . '.id', '=', Config::modelHasRolesTable() . '.' . $this->registrar->pivotRole)
+            ->where($this->roleName(), 'like', Teams::ROLE_PREFIX . '%')
+            ->where(Config::modelHasRolesTable() . '.model_type', $user->getMorphClass())
+            ->where($this->userColumn(), $user->getKey())
+            ->distinct()
+            ->pluck($column)
+            ->all();
+    }
+
+    /**
      * Get the org role of a user held in the workspace or above it, with the key of its team and the workspace it is held in.
      *
      * The tree answers it in one query, from the bounds. The org roles of a user never reference each

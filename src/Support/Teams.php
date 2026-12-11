@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Support;
 
+use Hypervel\Container\Container;
 use Hypervel\Database\Eloquent\Builder;
 use Hypervel\Database\Eloquent\Model;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Contracts\Team;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Tenant;
@@ -102,6 +104,16 @@ class Teams
         throw_if($column === null || $column === '', 'Error: tenant_foreign_key on config/acl.php not loaded. Run [php artisan config:clear] and try again.');
 
         return $column;
+    }
+
+    /**
+     * Get the tenants in which a user holds org roles: one query on the user's assignments, across partitions.
+     *
+     * @return list<int|string>
+     */
+    public static function tenantsOf(Model $user): array
+    {
+        return Container::getInstance()->make(OrgRoles::class)->tenantsOf($user);
     }
 
     /**
