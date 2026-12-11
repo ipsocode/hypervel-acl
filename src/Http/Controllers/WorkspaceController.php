@@ -9,11 +9,12 @@ use Hypervel\Http\Request;
 use Hypervel\NestedSet\Eloquent\QueryBuilder;
 use Hypervel\Routing\Controller;
 use Ipsocode\Acl\Http\Requests\WorkspaceRequest;
+use Ipsocode\Acl\Http\Resources\ReachResource;
 use Ipsocode\Acl\Http\Resources\WorkspaceResource;
 use Ipsocode\Acl\Models\AclWorkspace;
 use Ipsocode\Acl\Support\Workspaces;
-use Ipsocode\Acl\Workspace;
 use Ipsocode\Acl\Workspaces\Reach;
+use Ipsocode\Acl\Workspaces\UserReach;
 use Symfony\Component\HttpFoundation\Response;
 
 class WorkspaceController extends Controller
@@ -73,9 +74,12 @@ class WorkspaceController extends Controller
         return response()->noContent();
     }
 
-    public function reach(): Response
+    public function reach(Request $request, UserReach $reach): Response
     {
-        return response()->json(['data' => $this->reach->beneath(Workspace::id())]);
+        /** @var Model $user */
+        $user = $request->user();
+
+        return (new ReachResource($reach->for($user)))->response();
     }
 
     /**

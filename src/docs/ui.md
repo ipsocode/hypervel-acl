@@ -1,6 +1,6 @@
 # The management UI
 
-The package ships screens for roles, permissions, teams, members and, with workspaces on, workspaces and their reach. They call the same controllers as [the management API](api.md), through an internal API of their own under the UI's path, so the public API can stay off or token-only.
+The package ships screens for roles, permissions, teams, members and, with workspaces on, workspaces and what the signed-in user can reach. They call the same controllers as [the management API](api.md), through an internal API of their own under the UI's path, so the public API can stay off or token-only.
 
 ## Enabling the UI
 
@@ -55,7 +55,7 @@ The pages call `{path}/acl-api`, and send the `X-XSRF-TOKEN` cookie value, so th
 
 ## Workspaces
 
-With `acl.workspace` on, the header shows the workspace the session acts in. Enter another workspace key and press Enter, or leave the field, to switch: the UI sends it as the `X-Workspace` header, which the workspace resolver reads and keeps in the session. Emptying the field sends an empty header, which makes the resolver forget that selection and fall back to your default. With the package's workspace model, the Workspaces screen lists the tree beneath that workspace and its reach, and creates, moves and deletes workspaces; it is not shown for flat workspaces.
+With `acl.workspace` on, the header shows the workspace the session acts in. Enter another workspace key and press Enter, or leave the field, to switch: the UI sends it as the `X-Workspace` header, which the workspace resolver reads and keeps in the session. Emptying the field sends an empty header, which makes the resolver forget that selection and fall back to your default. With the package's workspace model, the Workspaces screen lists the tree beneath that workspace and the workspaces the signed-in user's org roles cover, and creates, moves and deletes workspaces; it is not shown for flat workspaces.
 
 ## Rebuilding the bundle
 

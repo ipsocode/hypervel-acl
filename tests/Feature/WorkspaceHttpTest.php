@@ -19,6 +19,7 @@ use Ipsocode\Acl\Tests\Fixtures\AppWorkspace;
 use Ipsocode\Acl\Tests\WorkspaceTestCase;
 use Ipsocode\Acl\Workspaces\Reach;
 use Ipsocode\Acl\Workspaces\RequestWorkspaceResolver;
+use Ipsocode\Acl\Workspaces\UserReach;
 use Mockery as m;
 use RuntimeException;
 use Workbench\App\Models\User;
@@ -135,10 +136,94 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $this->assertSame(0, $this->orgRoles($user)->count());
     }
 
-    public function testTheReachIsTheWorkspaceTheRequestActsInAndBeneath(): void
+    public function testTheReachListsEveryWorkspaceTheOrgRolesCoverInTreeOrder(): void
     {
-        $this->getJson('acl/reach')->assertOk()->assertJsonCount(4, 'data');
-        $this->withHeader('X-Workspace', (string) $this->north->id)->getJson('acl/reach')->assertOk()->assertJsonCount(2, 'data');
+        $response = $this->getJson('acl/reach')->assertOk()
+            ->assertJsonCount(4, 'data.workspaces')
+            ->assertJsonMissingPath('data.tenants')
+            ->assertJsonPath('data.switch', ['tenant' => false, 'workspace' => true])
+            ->assertJsonPath('data.current.workspace', $this->corporate->id)
+            ->assertJsonPath('data.current.team', $this->admins->id)
+            ->assertJsonPath('data.org_roles.0.team.name', 'Admins')
+            ->assertJsonPath('data.org_roles.0.workspace.name', 'Corporate');
+
+        $this->assertSame(
+            ['Corporate', 'North', 'Branch', 'Elsewhere'],
+            array_column($response->json('data.workspaces'), 'name'),
+        );
+        $this->assertSame([0, 1, 2, 1], array_column($response->json('data.workspaces'), 'depth'));
+        $this->assertSame([$this->corporate->id], array_unique(array_column($response->json('data.workspaces'), 'org_role_workspace_id')));
+        $this->assertSame([null, $this->corporate->id, $this->north->id, $this->corporate->id], array_column($response->json('data.workspaces'), 'parent_id'));
+    }
+
+    public function testTheCurrentWorkspaceFollowsTheRequest(): void
+    {
+        $this->withHeader('X-Workspace', (string) $this->north->id)->getJson('acl/reach')->assertOk()
+            ->assertJsonPath('data.current.workspace', $this->north->id)
+            ->assertJsonCount(4, 'data.workspaces');
+    }
+
+    public function testAUserWithOneOrgRoleInALeafHasNothingToSwitchBetween(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $ops->syncTeamRoles(['manager']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->branch->id);
+
+        $this->actingAs($user)->getJson('acl/reach')->assertOk()
+            ->assertJsonCount(1, 'data.workspaces')
+            ->assertJsonPath('data.workspaces.0.id', $this->branch->id)
+            ->assertJsonPath('data.switch.workspace', false);
+    }
+
+    public function testTheOrgRoleThatCoversAWorkspaceIsNamedForEachOne(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $sales = AclTeam::create(['name' => 'Sales']);
+        $ops->syncTeamRoles(['manager']);
+        $sales->syncTeamRoles(['manager']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->branch->id);
+        $sales->addUser($user, $this->elsewhere->id);
+
+        $response = $this->actingAs($user)->withHeader('X-Workspace', (string) $this->branch->id)->getJson('acl/reach')->assertOk();
+
+        $this->assertSame(
+            [$this->branch->id => $this->branch->id, $this->elsewhere->id => $this->elsewhere->id],
+            array_column($response->json('data.workspaces'), 'org_role_workspace_id', 'id'),
+        );
+        $this->assertCount(2, $response->json('data.org_roles'));
+    }
+
+    public function testTheReachOfAUserWithNoOrgRoleIsEmpty(): void
+    {
+        $reach = $this->app->make(UserReach::class)->for(User::factory()->create());
+
+        $this->assertSame([], $reach['org_roles']);
+        $this->assertSame([], $reach['workspaces']);
+        $this->assertNull($reach['current']['team']);
+        $this->assertSame(['tenant' => false, 'workspace' => false], $reach['switch']);
+    }
+
+    public function testTheReachAsksTheSameNumberOfQueriesForFewAndManyWorkspaces(): void
+    {
+        $count = function (): int {
+            DB::flushQueryLog();
+            DB::enableQueryLog();
+            $this->getJson('acl/reach')->assertOk();
+
+            return count(DB::getQueryLog());
+        };
+
+        $count();
+        $few = $count();
+
+        foreach (range(1, 40) as $number) {
+            AclWorkspace::create(['name' => 'Extra ' . $number, 'parent_id' => $this->north->id]);
+        }
+
+        $count();
+        $this->assertSame($few, $count());
     }
 
     public function testAnOrgRoleBelowHomeActsInItsWorkspace(): void
@@ -304,6 +389,8 @@ class WorkspaceHttpTest extends WorkspaceTestCase
     {
         $ops = AclTeam::create(['name' => 'Ops']);
         $sales = AclTeam::create(['name' => 'Sales']);
+        $ops->syncTeamRoles(['manager']);
+        $sales->syncTeamRoles(['manager']);
         $user = User::factory()->create();
         $ops->addUser($user, $this->branch->id);
         $sales->addUser($user, $this->elsewhere->id);

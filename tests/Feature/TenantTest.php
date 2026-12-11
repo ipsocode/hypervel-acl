@@ -345,6 +345,20 @@ class TenantTest extends TestCase
         return [$user, $acme, $globex];
     }
 
+    public function testTheReachListsTheTenantsOfAUserAndTheOrgRolesOfTheCurrentOne(): void
+    {
+        [$user, $acme, $globex] = $this->memberOfTwoTenants();
+
+        $this->actingAs($user)->getJson('acl/reach')->assertOk()
+            ->assertJsonPath('data.tenants', ['acme', 'globex'])
+            ->assertJsonPath('data.switch', ['tenant' => true, 'workspace' => false])
+            ->assertJsonPath('data.current', ['tenant' => 'acme', 'workspace' => null, 'team' => $acme->id])
+            ->assertJsonCount(1, 'data.org_roles')
+            ->assertJsonPath('data.org_roles.0.team', ['id' => $acme->id, 'name' => 'acme team'])
+            ->assertJsonPath('data.org_roles.0.workspace', null)
+            ->assertJsonPath('data.workspaces', []);
+    }
+
     public function testAUserSwitchesTenantAndTheSelectionLastsForTheSession(): void
     {
         [$user] = $this->memberOfTwoTenants();

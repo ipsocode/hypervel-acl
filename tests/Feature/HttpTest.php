@@ -44,6 +44,15 @@ class HttpTest extends TestCase
         $this->actingAs($this->admin)->getJson('acl/roles')->assertOk();
     }
 
+    public function testTheReachOfAnInstallWithNeitherTenantsNorWorkspacesHasNothingToSwitch(): void
+    {
+        $this->getJson('acl/reach')->assertOk()
+            ->assertJsonMissingPath('data.tenants')
+            ->assertJsonPath('data.workspaces', [])
+            ->assertJsonPath('data.switch', ['tenant' => false, 'workspace' => false])
+            ->assertJsonPath('data.current.team', $this->admins->id);
+    }
+
     public function testRoleCrudAndPermissionSync(): void
     {
         $this->postJson('acl/roles', ['name' => 'auditor'])->assertCreated()->assertJsonPath('data.name', 'auditor');

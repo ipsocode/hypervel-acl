@@ -98,6 +98,21 @@ class FlatWorkspaceTest extends WorkspaceTestCase
         $this->assertSame(1, $this->orgRoles($user)->where('model_has_roles.team_id', Workspace::HOME)->count());
     }
 
+    public function testTheReachOfFlatWorkspacesIsTheKeysOfTheOrgRoles(): void
+    {
+        (new AclSeeder)->run();
+
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $ops->syncTeamRoles(['manager']);
+        $user = User::factory()->create();
+        $ops->addUser($user, 'berlin');
+
+        $this->actingAs($user)->withHeader('X-Workspace', 'berlin')->getJson('acl/reach')->assertOk()
+            ->assertJsonPath('data.workspaces', [['id' => 'berlin', 'name' => null, 'kind' => null, 'parent_id' => null, 'depth' => 0, 'org_role_workspace_id' => 'berlin']])
+            ->assertJsonPath('data.current.workspace', 'berlin')
+            ->assertJsonPath('data.switch.workspace', false);
+    }
+
     public function testOnlyTheReachRouteExists(): void
     {
         $this->assertFalse($this->app->make('router')->has('acl.workspaces.index'));

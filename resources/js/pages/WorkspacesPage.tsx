@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 
 import { useCollection } from '../hooks';
 import type { Errors, Workspace } from '../types';
@@ -14,10 +14,25 @@ export default function WorkspacesPage() {
 }
 
 function Reach() {
-    const reach = useCollection<number | string>('reach');
+    const { api } = useAcl();
+    const [reach, setReach] = useState<{ items: Array<number | string> | null }>({ items: null });
+
+    useEffect(() => {
+        let current = true;
+
+        void api.get<{ data: { workspaces: Array<{ id: number | string }> } }>('reach').then((response) => {
+            if (current) {
+                setReach({ items: response.data.workspaces.map((workspace) => workspace.id) });
+            }
+        });
+
+        return () => {
+            current = false;
+        };
+    }, [api]);
 
     return (
-        <Card title="Reach of the workspace this session acts in">
+        <Card title="Workspaces your org roles cover">
             {reach.items === null ? null : reach.items.length === 0 ? (
                 <Empty>No workspaces.</Empty>
             ) : (
