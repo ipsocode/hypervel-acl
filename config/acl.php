@@ -50,8 +50,9 @@ return [
     | "teams_inherit_key" is the column of the team table that holds the key of the
     | team whose roles a team inherits. The package's team migration creates it under
     | this name, so set it before migrating and keep it the same afterwards.
-    | "tenant_foreign_key" is the column of the team table that holds the tenant a team
-    | belongs to; leave it null for a single tenant. A user is in one team per tenant.
+    | "tenant_foreign_key" is the tenant column of the team table and of the framework's
+    | permission row partition, which the add_tenant_partition migration creates; leave it
+    | null for a single tenant. With workspaces off, a user is in one team per tenant.
     |
     */
 

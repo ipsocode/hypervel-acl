@@ -9,6 +9,7 @@ use Hypervel\Database\Eloquent\Builder;
 use Hypervel\Database\Eloquent\Model;
 use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Contracts\Team;
+use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Tenant;
 use RuntimeException;
@@ -119,6 +120,8 @@ class Teams
     /**
      * Move every org role held in one workspace of the current tenant to another, and return how many
      * moved. A user who already holds the team in the target keeps that one.
+     *
+     * @throws UserAlreadyInTeam when a moved user holds another org role that references the target
      */
     public static function moveWorkspace(int|string $from, int|string $to): int
     {

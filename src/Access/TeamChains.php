@@ -9,7 +9,6 @@ use Hypervel\Database\Eloquent\Model;
 use Ipsocode\Acl\Contracts\Team;
 use Ipsocode\Acl\Support\Config as AclConfig;
 use Ipsocode\Acl\Support\Teams;
-use Ipsocode\Acl\Tenant;
 
 /**
  * The chain of teams a team inherits, and the teams that inherit it, cached until the tree changes.

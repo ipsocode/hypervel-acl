@@ -11,9 +11,11 @@ use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Permission\Support\Config;
 use Hypervel\Support\Facades\DB;
 use Ipsocode\Acl\Contracts\Team;
+use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Support\Config as AclConfig;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Support\Workspaces;
+use Ipsocode\Acl\Workspace;
 use Ipsocode\Acl\Workspaces\Reach;
 use stdClass;
 
@@ -101,8 +103,11 @@ class OrgRoles
     /**
      * Move every org role held in one workspace of a tenant to another, and return how many moved.
      *
-     * Two writes whatever the count: the org roles the user already holds in the target are deleted, the
-     * rest are moved. Only each moved user's cached assignments are invalidated, under both workspaces.
+     * A fixed number of queries whatever the count: one refuses the move when a moved user holds another org
+     * role the target would clash with, then the org roles the user already holds in the target are deleted
+     * and the rest are moved. Only each moved user's cached assignments are invalidated, under both workspaces.
+     *
+     * @throws UserAlreadyInTeam
      */
     public function moveWorkspace(int|string|null $tenant, int|string $from, int|string $to): int
     {
@@ -124,6 +129,33 @@ class OrgRoles
             if ($moved->isEmpty()) {
                 return 0;
             }
+
+            $pivotRole = $this->registrar->pivotRole;
+            $morphKey = Config::morphKey();
+            $teamKey = Config::teamForeignKey();
+
+            // A moved user who holds another org role the target would clash with refuses the whole move.
+            // The same team held in the target is not another one: it is deleted below.
+            $clash = DB::table($table . ' as other')
+                ->whereIn('other.' . $pivotRole, $roleIds)
+                ->where('other.' . $teamKey, '!=', $from)
+                ->whereExists(fn (QueryBuilder $held) => $held->from($table . ' as moving')
+                    ->whereColumn('moving.model_type', 'other.model_type')
+                    ->whereColumn('moving.' . $morphKey, 'other.' . $morphKey)
+                    ->whereIn('moving.' . $pivotRole, $roleIds)
+                    ->where('moving.' . $teamKey, $from))
+                ->whereNot(fn (QueryBuilder $same) => $same->where('other.' . $teamKey, $to)
+                    ->whereExists(fn (QueryBuilder $held) => $held->from($table . ' as moving')
+                        ->whereColumn('moving.' . $pivotRole, 'other.' . $pivotRole)
+                        ->whereColumn('moving.model_type', 'other.model_type')
+                        ->whereColumn('moving.' . $morphKey, 'other.' . $morphKey)
+                        ->where('moving.' . $teamKey, $from)));
+
+            if ((string) $to !== (string) Workspace::HOME) {
+                $this->reach->whereRelated($clash, 'other.' . $teamKey, $to);
+            }
+
+            throw_if($clash->exists(), UserAlreadyInTeam::class, 'A user cannot hold org roles in workspaces that reference each other.');
 
             // A user who holds the team in the target already keeps that one.
             DB::table($table)->whereIn($role, $roleIds)->where($workspace, $from)

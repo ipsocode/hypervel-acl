@@ -117,6 +117,43 @@ class MoveOrgRoleTest extends WorkspaceTestCase
         $this->assertSame(1, DB::table('model_has_roles')->count());
     }
 
+    public function testMovingAWorkspaceIsRefusedWhenAMovedUserHoldsAnotherTeamInTheTarget(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $sales = AclTeam::create(['name' => 'Sales']);
+        $user = User::factory()->create();
+
+        $ops->addUser($user, $this->north->getKey());
+        $sales->addUser($user, $this->south->getKey());
+
+        try {
+            Teams::moveWorkspace($this->north->getKey(), $this->south->getKey());
+            $this->fail('The move should have been refused.');
+        } catch (UserAlreadyInTeam) {
+            $this->assertSame(1, DB::table('model_has_roles')->where('team_id', $this->north->getKey())->count());
+            $this->assertSame(1, DB::table('model_has_roles')->where('team_id', $this->south->getKey())->count());
+        }
+    }
+
+    public function testMovingAWorkspaceIsRefusedWhenAMovedUserHoldsAnotherTeamBeneathTheTarget(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $sales = AclTeam::create(['name' => 'Sales']);
+        $user = User::factory()->create();
+        $store = AclWorkspace::create(['name' => 'Store', 'parent_id' => $this->south->getKey()]);
+
+        $ops->addUser($user, $this->north->getKey());
+        $sales->addUser($user, $store->getKey());
+
+        try {
+            Teams::moveWorkspace($this->north->getKey(), $this->south->getKey());
+            $this->fail('The move should have been refused.');
+        } catch (UserAlreadyInTeam) {
+            $this->assertSame(1, DB::table('model_has_roles')->where('team_id', $this->north->getKey())->count());
+            $this->assertSame(1, DB::table('model_has_roles')->where('team_id', $store->getKey())->count());
+        }
+    }
+
     public function testMovingAnEmptyWorkspaceMovesNothing(): void
     {
         $north = $this->north;

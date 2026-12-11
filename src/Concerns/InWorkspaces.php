@@ -18,7 +18,7 @@ use LogicException;
 
 /**
  * Lets an application model be in any number of workspaces, which the package's workspace
- * model holds as a tree: a model is in the workspaces it is attached to and in the ones beneath them.
+ * model holds as a tree: a model is in the workspaces it is attached to and in the ones above them.
  *
  * It adds no global scope, so a command or job with no workspace never sees nothing, or everything, silently.
  */

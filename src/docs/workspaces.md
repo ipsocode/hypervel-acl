@@ -73,7 +73,7 @@ $ops->moveUser($user, $north->id, $south->id);
 
 `moveUser` throws a `UserNotInTeam` exception when the user does not hold the team in the first workspace. The `OrgRoleAdding` event is dispatched for the new workspace with the old one in its `from` property, which the package leaves out of its comparison, so an org role may move to a workspace above or beneath the one it leaves.
 
-To move everyone at once, for example when a workspace closes, use `Teams::moveWorkspace()`. It moves every org role held in one workspace of the current tenant to another and returns how many moved, in two queries however many there are. A user who already holds the team in the target keeps that one.
+To move everyone at once, for example when a workspace closes, use `Teams::moveWorkspace()`. It moves every org role held in one workspace of the current tenant to another and returns how many moved, in a fixed number of queries however many there are. A user who already holds the team in the target keeps that one. If a moved user holds another org role that references the target, the move throws `UserAlreadyInTeam` and nothing moves.
 
 ```php
 Teams::moveWorkspace($north->id, $south->id);
@@ -115,7 +115,7 @@ $store->syncWorkspaces([$north, $south]);
 $store->workspaces; // The workspaces it is attached to.
 ```
 
-A model is in the workspaces it is attached to and in every workspace beneath them, so one attached to a region is in each of its branches. Attaching a workspace of another tenant fails with a `ModelNotFoundException`. The trait needs the package's workspace model, or one of your own that uses `HasNode`: with flat workspaces, it throws a `LogicException` that names `acl.models.workspace`.
+A model is in the workspaces it is attached to and in every workspace above them, so a region sees the models of each of its branches, and a model attached to a region is not in its branches. Attaching a workspace of another tenant fails with a `ModelNotFoundException`. The trait needs the package's workspace model, or one of your own that uses `HasNode`: with flat workspaces, it throws a `LogicException` that names `acl.models.workspace`.
 
 Query the models of a workspace with the `inWorkspace` scope, or of the one the request acts in with `inCurrentWorkspace`:
 
