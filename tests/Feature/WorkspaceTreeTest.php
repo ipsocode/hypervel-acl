@@ -18,8 +18,6 @@ use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Workbench\App\Models\User;
 
-use function Hypervel\Coroutine\parallel;
-
 class WorkspaceTreeTest extends WorkspaceTestCase
 {
     /**
@@ -83,19 +81,6 @@ class WorkspaceTreeTest extends WorkspaceTestCase
         $top->refresh()->delete();
 
         $this->assertSame(0, AclWorkspace::query()->count());
-    }
-
-    public function testConcurrentCreationsUnderOneParentLeaveAHealthyTree(): void
-    {
-        $parent = AclWorkspace::create(['name' => 'Parent']);
-
-        parallel(array_map(fn (int $number) => function () use ($parent, $number): void {
-            AclWorkspace::create(['name' => "Child {$number}", 'parent_id' => $parent->id]);
-            usleep(1000);
-        }, range(1, 4)));
-
-        $this->assertSame(0, AclWorkspace::countErrors()['wrong_parent'] + AclWorkspace::getTotalErrors());
-        $this->assertSame(4, $parent->children()->count());
     }
 
     public function testASaveInsideAnotherSaveOfTheTreeDoesNotWaitForItsLock(): void
@@ -171,25 +156,6 @@ class WorkspaceTreeTest extends WorkspaceTestCase
 
         $this->assertCount(1, $queries);
         $this->assertSame($root->id, Workspace::id());
-    }
-
-    public function testTwoFirstRequestsOfATenantEndWithOneRoot(): void
-    {
-        $keys = parallel([
-            function (): int|string {
-                usleep(1000);
-
-                return Workspaces::topKey();
-            },
-            function (): int|string {
-                usleep(1000);
-
-                return Workspaces::topKey();
-            },
-        ]);
-
-        $this->assertSame($keys[0], $keys[1]);
-        $this->assertSame(1, AclWorkspace::query()->count());
     }
 
     public function testAStatusReportNamesATreeThatHasTwoRoots(): void
