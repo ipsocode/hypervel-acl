@@ -162,6 +162,43 @@ class Config
     }
 
     /**
+     * Determine if the management API is enabled.
+     */
+    public static function routesEnabled(): bool
+    {
+        return self::repository()->boolean('acl.routes.enabled');
+    }
+
+    /**
+     * Get the middleware of the management UI's routes.
+     *
+     * @return list<string>
+     */
+    public static function uiMiddleware(): array
+    {
+        /** @var list<string> $middleware */
+        $middleware = self::repository()->array('acl.ui.middleware');
+
+        return $middleware;
+    }
+
+    /**
+     * Get the permission every route of the management UI requires.
+     */
+    public static function uiPermission(): string
+    {
+        return self::repository()->string('acl.ui.permission');
+    }
+
+    /**
+     * Get the subdomain the management UI answers on, or null for the application's own domain.
+     */
+    public static function uiDomain(): ?string
+    {
+        return self::repository()->nullableString('acl.ui.domain', null);
+    }
+
+    /**
      * Determine if the management UI is enabled with a frontend.
      */
     public static function uiEnabled(): bool

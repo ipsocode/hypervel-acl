@@ -88,8 +88,7 @@ class AclServiceProvider extends ServiceProvider
 
         $this->registerListeners();
 
-        // @phpstan-ignore hypervel.untypedConfigRead (any truthy value counts)
-        if ($this->app->get('config')->get('acl.routes.enabled')) {
+        if (Config::routesEnabled()) {
             $this->loadRoutesFrom(__DIR__ . '/../routes/acl.php');
         }
 
@@ -103,8 +102,6 @@ class AclServiceProvider extends ServiceProvider
      */
     protected function registerUi(): void
     {
-        $config = $this->app->get('config');
-
         $this->loadViewsFrom(__DIR__ . '/../resources/views', 'acl');
 
         // The published bundle is hashed here, before the workers fork, so no request reads it.
@@ -112,17 +109,18 @@ class AclServiceProvider extends ServiceProvider
 
         // ResolveAcl comes first: the permission check reads the team and roles it sets.
         Route::middlewareGroup('acl.ui', [
-            ...$config->array('acl.ui.middleware'),
+            ...Config::uiMiddleware(),
             ResolveAcl::class,
-            'permission:' . $config->string('acl.ui.permission'),
+            'permission:' . Config::uiPermission(),
         ]);
 
-        // @phpstan-ignore hypervel.untypedConfigRead (a domain or null, which leaves the routes on any domain)
-        Route::domain($config->get('acl.ui.domain'))
-            ->middleware('acl.ui')
-            ->prefix($config->string('acl.ui.path'))
-            ->name('acl.ui.')
-            ->group(__DIR__ . '/../routes/web.php');
+        // A null domain leaves the routes on any domain.
+        Route::group([
+            'domain' => Config::uiDomain(),
+            'middleware' => 'acl.ui',
+            'prefix' => Config::uiPath(),
+            'as' => 'acl.ui.',
+        ], __DIR__ . '/../routes/web.php');
     }
 
     /**

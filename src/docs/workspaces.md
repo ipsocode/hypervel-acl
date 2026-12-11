@@ -1,5 +1,12 @@
 # Workspaces
 
+| Concept | Built on |
+|---|---|
+| Tenant (`acl.tenant`) | The framework's row partition: every permission table carries the tenant column. Off, there is one tenant and no partition |
+| Workspace (`acl.workspace`) | The framework's team: a tree of workspaces, one root per tenant, stored as a nested set |
+| Team | A model of the package that owns one role. That role's permissions are those of the roles the team holds and inherits |
+| Org role | One `model_has_roles` row: the team's role, the user, and the workspace as the team key |
+
 - [Introduction](#introduction)
 - [Configuration](#configuration)
 - [The Home Workspace and Globals Team](#the-home-workspace-and-globals-team)
@@ -40,7 +47,7 @@ If you use your own workspace model, add `HasNode` to it and name the tenant col
 
 With a workspace model, the root of a tenant's tree is the home workspace: a row like any other, which you can list, rename and attach models to, and the default when none is set. An org role held there covers every workspace of the tenant. The root is the one workspace without a parent. It is created the first time a tenant gets a workspace or an org role, and `Workspaces::root()` returns it. Creating a second workspace without a parent, moving the root and deleting the root are refused, and `acl:status` reports a tenant whose tree has more or fewer than one root.
 
-With flat workspaces, or with workspaces off, workspace `0` is the home workspace, the default when none is set, and an org role held there covers every workspace.
+With flat workspaces, or with workspaces off, the default workspace is `0`, which an org role covers every workspace from.
 
 Each tenant has a `Globals` team, created the first time a team is. With workspaces on, a team that inherits no other team inherits `Globals`, so the roles you give it are held by everyone in the tenant. Use `Teams::globals()` to get it.
 

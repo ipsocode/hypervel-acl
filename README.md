@@ -1,6 +1,6 @@
 # hypervel-acl
 
-An ACL builder on [`hypervel/permission`](https://github.com/hypervel/components) for [Hypervel](https://github.com/hypervel/components): teams as organizational roles, with team inheritance and a management API.
+An ACL builder on [`hypervel/permission`](https://github.com/hypervel/components) for [Hypervel](https://github.com/hypervel/components): teams as organizational roles with inheritance, optional tenants and a workspace tree, and a management API. Each concept sits on the `hypervel/permission` feature made for it, and nothing about a member is derived or copied.
 
 > [!WARNING]
 > **Development only — do not use this package in production until Hypervel 0.4

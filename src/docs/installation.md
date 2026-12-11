@@ -17,6 +17,67 @@ It publishes the framework's permission migration if your application has none.
 
 When `acl.models.team` is unset (it defaults to the package's own), the package uses its own `Ipsocode\Acl\Models\AclTeam` and loads the migrations that create its `acl_teams` table and the `acl_team_role` table of the roles each team holds itself; publish them with the `acl-migrations` tag to customize them. For a team model of your own, the setup command adds a migration that gives its table the inheritance column (`acl.column_names.teams_inherit_key`) and one that creates the `acl_team_role` table, referencing your team table. With `acl.tenant` set to `true`, it also adds `add_tenant_partition`, which recreates the five permission tables in the framework's partitioned shape, led by the tenant column (`acl.column_names.tenant_foreign_key`), and one that puts the column on your team table, wherever it is missing.
 
+<a name="choosing-an-install"></a>
+## Choosing an Install
+
+Each install below lists the settings it needs and nothing else. Run `php artisan acl:setup`, then `php artisan migrate`, once they are in place.
+
+### One Tenant, No Workspaces
+
+Every user holds one team, once, and the permissions team stays the application's own.
+
+```php
+// config/permission.php
+'events_enabled' => true,
+'teams' => false,
+
+// config/acl.php
+'workspace' => false,
+'tenant' => false,
+```
+
+### Workspaces
+
+A user holds a team in a workspace, which the framework calls the team of an assignment. The workspaces form a tree, with one root per tenant.
+
+```php
+// config/permission.php
+'events_enabled' => true,
+'teams' => true,
+'models' => [
+    'team' => Ipsocode\Acl\Models\AclWorkspace::class,
+],
+
+// config/acl.php
+'workspace' => true,
+'tenant' => false,
+'models' => [
+    'workspace' => Ipsocode\Acl\Models\AclWorkspace::class,
+],
+```
+
+If the permission tables already exist without team columns, run `php artisan permission:setup-teams` before you migrate. For flat workspaces, which your application identifies itself, set `permission.models.team` and `acl.models.workspace` to `null`.
+
+### Tenants
+
+Each tenant has its own roles, permissions, teams and workspaces, kept apart by the framework's row partition. The user model uses `Ipsocode\Acl\Concerns\HasTenant`.
+
+```php
+// config/permission.php
+'events_enabled' => true,
+'teams' => false,
+
+// config/acl.php
+'tenant' => true,
+'workspace' => false,
+'column_names' => [
+    'teams_inherit_key' => 'inherit_id',
+    'tenant_foreign_key' => 'tenant',
+],
+```
+
+`acl:setup` then adds the `add_tenant_partition` migration, which recreates the five permission tables in the partitioned shape. Tenants and workspaces combine: set `permission.teams` and `acl.workspace` as under Workspaces as well.
+
 ### Command Options
 
 Every `acl:*` command first checks that the framework's permission package is active, and stops with a message naming the missing step when it is not:

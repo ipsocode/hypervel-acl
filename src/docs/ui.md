@@ -27,7 +27,7 @@ The UI answers on a subdomain when `acl.ui.domain` is set, and on the applicatio
 
 | `frontend` | Serves | Needs |
 |---|---|---|
-| `bundled` | The package's React app, prebuilt, in a Blade page | Nothing but the published assets |
+| `bundled` | The package's React app, built for you, in a Blade page | Nothing but the published assets |
 | `react` | The same pages as Inertia pages, inside your application's layout | An application with Inertia, React and Tailwind, such as the React starter kit |
 | `null` | No UI: the API only. An empty `ACL_UI_FRONTEND` also gives `null` | |
 

@@ -1,5 +1,12 @@
 # Teams
 
+| Concept | Built on |
+|---|---|
+| Tenant (`acl.tenant`) | The framework's row partition: every permission table carries the tenant column. Off, there is one tenant and no partition |
+| Workspace (`acl.workspace`) | The framework's team: a tree of workspaces, one root per tenant, stored as a nested set |
+| Team | A model of the package that owns one role. That role's permissions are those of the roles the team holds and inherits |
+| Org role | One `model_has_roles` row: the team's role, the user, and the workspace as the team key |
+
 A team is an organizational role: one set of the global roles, held by every member of the team. A member holds the team's role (see [Team Roles](#team-roles)), once, in the workspace the org role is held in, which the framework calls the team of the assignment; with workspaces off, that is the home workspace. The roles a team holds itself are rows of the `acl_team_role` table, one per team and role, which the team, its roles and its `inherit_id` change through `syncTeamRoles()` and which are removed with the team or the role. Checks see the permissions of the team's role through the org role that covers the request. They never see the roles the team holds: `hasRole('editor')` is false for a member, while `can()` and `hasPermissionTo()` answer as they did.
 
 ```php

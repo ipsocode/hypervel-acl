@@ -123,7 +123,7 @@ return [
     'ui' => [
         'enabled' => (bool) env('ACL_UI_ENABLED', false),
 
-        // "bundled": the package's React app, prebuilt. "react": the same pages as
+        // "bundled": the package's React app, built for you. "react": the same pages as
         // Inertia pages in your application. null, or an empty ACL_UI_FRONTEND: the API only.
         'frontend' => env('ACL_UI_FRONTEND', 'bundled') ?: null,
 
