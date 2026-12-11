@@ -111,7 +111,7 @@ class HttpTest extends TestCase
         $user = User::factory()->create();
 
         $this->postJson("acl/teams/{$ops->id}/users", ['user_id' => $user->id])->assertCreated();
-        $this->getJson("acl/teams/{$ops->id}/users")->assertOk()->assertJsonPath('data', [$user->id]);
+        $this->getJson("acl/teams/{$ops->id}/users")->assertOk()->assertJsonPath('data', [['user' => $user->id, 'workspace' => null]]);
 
         // The user is in Ops already: a second team of the tenant is refused.
         $this->postJson("acl/teams/{$this->admins->id}/users", ['user_id' => $user->id])->assertUnprocessable();

@@ -180,10 +180,10 @@ function Members({ team }: { team: Team }) {
     // Only the latest answer sets the members, so a slow one for another team is dropped.
     const load = useCallback(async () => {
         const request = ++latest.current;
-        const data = (await api.get<{ data: Array<number | string> }>(`teams/${team.id}/users`)).data;
+        const data = (await api.get<{ data: Array<{ user: number | string }> }>(`teams/${team.id}/users`)).data;
 
         if (request === latest.current) {
-            setMembers(data);
+            setMembers([...new Set(data.map((entry) => entry.user))]);
         }
     }, [api, team.id]);
 

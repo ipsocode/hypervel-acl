@@ -298,6 +298,53 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         }
     }
 
+    public function testAMemberOfTwoWorkspacesIsListedOncePerOrgRoleWithinTheReach(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->branch->id);
+        $ops->addUser($user, $this->elsewhere->id);
+
+        $this->getJson("acl/teams/{$ops->id}/users")->assertOk()->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.user', $user->id);
+
+        $this->withHeader('X-Workspace', (string) $this->north->id)->getJson("acl/teams/{$ops->id}/users")->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.workspace.id', $this->branch->id);
+    }
+
+    public function testAMemberIsMovedAndTheEntryInTheTargetIsReturned(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->branch->id);
+
+        $this->patchJson("acl/teams/{$ops->id}/users/{$user->id}", ['from' => $this->branch->id, 'to' => $this->elsewhere->id])->assertOk()
+            ->assertJsonPath('data', ['user' => $user->id, 'workspace' => ['id' => $this->elsewhere->id, 'name' => 'Elsewhere', 'kind' => null]]);
+
+        $this->assertSame([$this->elsewhere->id], $this->orgRoles($user)->pluck('model_has_roles.team_id')->all());
+    }
+
+    public function testAMoveIsRefusedForAnOrgRoleTheUserDoesNotHoldAWorkspaceOutsideTheReachOrAClash(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $sales = AclTeam::create(['name' => 'Sales']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->branch->id);
+        $sales->addUser($user, $this->elsewhere->id);
+        $url = "acl/teams/{$ops->id}/users/{$user->id}";
+
+        $this->patchJson($url, ['from' => $this->north->id, 'to' => $this->elsewhere->id])->assertUnprocessable()->assertJsonValidationErrors('from');
+        $this->patchJson($url, ['from' => $this->branch->id, 'to' => 9999])->assertUnprocessable()->assertJsonValidationErrors('to');
+        $this->patchJson($url, ['from' => $this->branch->id, 'to' => $this->elsewhere->id])->assertStatus(409);
+        $this->patchJson($url, ['from' => $this->branch->id])->assertUnprocessable();
+
+        $this->assertSame(2, $this->orgRoles($user)->count());
+
+        $nobody = User::factory()->create();
+        $this->actingAs($nobody)->patchJson($url, ['from' => $this->branch->id, 'to' => $this->north->id])->assertForbidden();
+    }
+
     public function testAnOrgRoleBelowHomeRemovesAndListsOnlyWithinItsReach(): void
     {
         $ops = AclTeam::create(['name' => 'Ops']);
@@ -315,7 +362,7 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         // The header stays on the test's requests from here on.
         $north = $this->withHeader('X-Workspace', (string) $this->north->id);
 
-        $north->getJson("acl/teams/{$ops->id}/users")->assertOk()->assertJsonPath('data', [$inNorth->id]);
+        $north->getJson("acl/teams/{$ops->id}/users")->assertOk()->assertJsonPath('data', [['user' => $inNorth->id, 'workspace' => ['id' => $this->branch->id, 'name' => 'Branch', 'kind' => 'branch']]]);
 
         $north->deleteJson("acl/teams/{$ops->id}/users/{$inSouth->id}?workspace={$south->id}")->assertUnprocessable();
         $north->deleteJson("acl/teams/{$ops->id}/users/{$inSouth->id}")->assertNoContent();

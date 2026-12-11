@@ -38,6 +38,10 @@ Route::delete('teams/{team}/users/{user}', [TeamController::class, 'removeUser']
 
 Route::get('reach', [WorkspaceController::class, 'reach'])->name('reach')->middleware($gate('reach'));
 
+if (Workspaces::enabled()) {
+    Route::patch('teams/{team}/users/{user}', [TeamController::class, 'moveUser'])->name('teams.users.update')->middleware($gate('teams.users.update'));
+}
+
 if (Workspaces::enabled() && Workspaces::model() !== null) {
     Route::get('workspaces', [WorkspaceController::class, 'index'])->name('workspaces.index')->middleware($gate('workspaces.index'));
     Route::post('workspaces', [WorkspaceController::class, 'store'])->name('workspaces.store')->middleware($gate('workspaces.store'));

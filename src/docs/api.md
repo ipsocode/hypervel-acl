@@ -8,9 +8,21 @@ Set `acl.routes.enabled` to mount the role, permission and team controllers. Eac
 | `GET/POST teams`, `GET/PUT/DELETE teams/{id}` | CRUD, limited to the current team's tenant; deleting a team that other teams inherit returns a 409 |
 | `PUT teams/{id}/roles` | Replace the team's roles; its members are rebuilt |
 | `GET/POST teams/{id}/users`, `DELETE teams/{id}/users/{user}` | List, add and remove members; 422 when the user is in another team of the tenant |
+| `PATCH teams/{id}/users/{user}` | With workspaces on, move a member's org role: see [Members](#members) |
 | `GET reach` | What the signed-in user can switch between: see [The Reach of a User](#the-reach-of-a-user) |
 
 Roles made through the API are global.
+
+<a name="members"></a>
+## Members
+
+`GET teams/{id}/users` lists one entry per org role of the team within the reach of the request: the user's key and the workspace the team is held in, which is `null` with workspaces off. A user who holds the team in two workspaces appears twice.
+
+```json
+{ "data": [{ "user": 5, "workspace": { "id": 7, "name": "North", "kind": "region" } }] }
+```
+
+`PATCH teams/{id}/users/{user}` moves an org role, with the `from` and `to` workspace keys. It needs the `acl.teams.users.update` permission, which `acl.routes.permissions` can rename like the others, and it answers with the entry in `to`. It answers 422 when the user does not hold the team in `from`, or when either workspace is outside the reach of the request, and 409 when `to` references another org role of the user.
 
 <a name="the-reach-of-a-user"></a>
 ## The Reach of a User

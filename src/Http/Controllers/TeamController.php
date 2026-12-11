@@ -11,11 +11,13 @@ use Hypervel\Database\Query\Builder as QueryBuilder;
 use Hypervel\Http\Request;
 use Hypervel\Permission\Guard;
 use Hypervel\Permission\PermissionRegistrar;
+use Hypervel\Permission\Support\Config as PermissionConfig;
 use Hypervel\Routing\Controller;
 use Hypervel\Validation\ValidationException;
 use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Contracts\Team;
 use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
+use Ipsocode\Acl\Exceptions\UserNotInTeam;
 use Ipsocode\Acl\Http\Requests\SyncRolesRequest;
 use Ipsocode\Acl\Http\Requests\TeamRequest;
 use Ipsocode\Acl\Http\Resources\TeamResource;
@@ -82,9 +84,7 @@ class TeamController extends Controller
     {
         $team = $this->teams()->findOrFail($team);
 
-        return response()->json(['data' => Workspaces::enabled() && (string) Workspace::id() !== (string) Workspace::HOME
-            ? $this->memberKeysWithin($team)
-            : $team->memberKeys()]);
+        return response()->json(['data' => $this->members($team)]);
     }
 
     public function addUser(Request $request, int|string $team): Response
@@ -105,6 +105,29 @@ class TeamController extends Controller
         }
 
         return response()->noContent(201);
+    }
+
+    public function moveUser(Request $request, int|string $team, int|string $user): Response
+    {
+        $team = $this->teams()->findOrFail($team);
+        $input = $request->validate(['from' => ['required', $this->workspaceKey(...)], 'to' => ['required', $this->workspaceKey(...)]]);
+        $user = $this->userModel()::query()->whereKey($user)->firstOrFail();
+
+        foreach (['from', 'to'] as $end) {
+            if (! $this->reach->reaches($input[$end])) {
+                throw ValidationException::withMessages([$end => 'The workspace is not one the org role covers.']);
+            }
+        }
+
+        try {
+            $team->moveUser($user, $input['from'], $input['to']);
+        } catch (UserNotInTeam $exception) {
+            throw ValidationException::withMessages(['from' => $exception->getMessage()]);
+        } catch (UserAlreadyInTeam $exception) {
+            abort(409, $exception->getMessage());
+        }
+
+        return response()->json(['data' => $this->members($team, $user->getKey(), $input['to'])[0]]);
     }
 
     public function removeUser(Request $request, int|string $team, int|string $user): Response
@@ -141,17 +164,44 @@ class TeamController extends Controller
     }
 
     /**
-     * Get the keys of the team's members holding an org role in the workspace the request acts in or beneath it.
+     * Get the org roles of the team within the reach of the request, one entry each: the user and the workspace it is held in.
      *
      * @param Model&Team $team
-     * @return list<int|string>
+     * @return list<array{user: int|string, workspace: null|array{id: int|string, name: mixed, kind: mixed}}>
      */
-    protected function memberKeysWithin(Team $team): array
+    protected function members(Team $team, int|string|null $user = null, int|string|null $workspace = null): array
     {
-        /** @var list<int|string> $keys */
-        $keys = $this->membersWithin($team)->distinct()->pluck($this->orgs->userColumn())->all();
+        $workspaces = Workspaces::enabled();
+        $column = $this->orgs->workspaceColumn();
 
-        return $keys;
+        $query = $this->orgs->forTeam($team)
+            ->where(PermissionConfig::modelHasRolesTable() . '.model_type', $this->orgs->userType())
+            ->when($user !== null, fn (QueryBuilder $inner) => $inner->where($this->orgs->userColumn(), $user))
+            ->when($workspace !== null, fn (QueryBuilder $inner) => $inner->where($column, $workspace));
+
+        if ($workspaces) {
+            $this->reach->whereBeneath($query, $column, Workspace::id());
+        }
+
+        // With workspaces off there is no team key on the assignments: every org role is held at home.
+        /** @var list<object{user: int|string, workspace: int|string}> $rows */
+        $rows = $query->distinct()
+            ->get([$this->orgs->userColumn() . ' as user', ...($workspaces ? [$column . ' as workspace'] : [])])
+            ->map(fn (object $row): object => (object) ['user' => $row->user, 'workspace' => $row->workspace ?? Workspace::HOME])
+            ->all();
+
+        $named = $workspaces && Workspaces::model() !== null
+            ? Workspaces::query()->whereKey(array_unique(array_column($rows, 'workspace')))->get()->keyBy(fn (Model $row): string => (string) $row->getKey())
+            : collect();
+
+        return array_map(fn (object $row): array => [
+            'user' => $row->user,
+            'workspace' => $workspaces ? [
+                'id' => $row->workspace,
+                'name' => $named->get((string) $row->workspace)?->getAttribute('name'),
+                'kind' => $named->get((string) $row->workspace)?->getAttribute('kind'),
+            ] : null,
+        ], $rows);
     }
 
     /**
