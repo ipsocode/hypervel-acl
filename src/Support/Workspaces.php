@@ -25,6 +25,13 @@ class Workspaces
     public const ROOT_NAME = 'Home';
 
     /**
+     * The table that attaches application models to workspaces.
+     */
+    public const MODEL_TABLE = 'acl_workspace_models';
+
+    public const MODEL_WORKSPACE = 'workspace_id';
+
+    /**
      * Determine whether workspaces partition the permission tables.
      */
     public static function enabled(): bool

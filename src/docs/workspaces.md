@@ -6,6 +6,7 @@
 - [Org Roles](#org-roles)
 - [The Current Workspace](#the-current-workspace)
 - [Seeding Roles](#seeding-roles)
+- [Models in Workspaces](#models-in-workspaces)
 - [Caching](#caching)
 - [Workspaces in the API](#workspaces-in-the-api)
 
@@ -86,6 +87,56 @@ Outside a request, use `Workspace::run($id, fn () => ...)` and set the permissio
 ## Seeding Roles
 
 Roles and permissions are seeded once, whatever the number of workspaces: every team may hold them.
+
+<a name="models-in-workspaces"></a>
+## Models in Workspaces
+
+To limit what a user sees to the workspace they act in, put your own models in workspaces. Add the `InWorkspaces` trait to a model, and attach it to as many workspaces as it belongs to, in different branches of the tree:
+
+```php
+use Ipsocode\Acl\Concerns\InWorkspaces;
+
+class Store extends Model
+{
+    use InWorkspaces;
+}
+
+$store->attachToWorkspace($north);
+$store->detachFromWorkspace($north);
+$store->syncWorkspaces([$north, $south]);
+
+$store->workspaces; // The workspaces it is attached to.
+```
+
+A model is in the workspaces it is attached to and in every workspace beneath them, so one attached to a region is in each of its branches. Attaching a workspace of another tenant fails with a `ModelNotFoundException`. The trait needs the package's workspace model, or one of your own that uses `HasNode`: with flat workspaces, it throws a `LogicException` that names `acl.models.workspace`.
+
+Query the models of a workspace with the `inWorkspace` scope, or of the one the request acts in with `inCurrentWorkspace`:
+
+```php
+Store::query()->inWorkspace($north)->get();
+
+Store::query()->inCurrentWorkspace()->get();
+```
+
+The scopes add one subquery to your query and nothing else. The trait adds no global scope, so a command or job that acts in no workspace never sees nothing or everything without asking for it.
+
+Authorize with the permission and the scope together, so a user sees what they may and only where they act:
+
+```php
+public function viewAny(User $user): bool
+{
+    return $user->can('stores.view');
+}
+
+public function index(): Collection
+{
+    return Store::query()->inCurrentWorkspace()->get();
+}
+```
+
+Deleting a workspace deletes the rows that attach models to it, and so does deleting a model. A soft-deleted model keeps its workspaces until it is force deleted. Attaching and detaching leave the permission cache alone.
+
+The workspaces migration creates the `acl_workspace_models` table, with the same key type as the workspaces. Run it again where the workspaces table already exists.
 
 <a name="caching"></a>
 ## Caching

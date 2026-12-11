@@ -8,6 +8,7 @@ use Hypervel\Database\Eloquent\Factories\Factory;
 use Hypervel\Database\Eloquent\Model;
 use Ipsocode\Acl\Concerns\DefinesRole;
 use Ipsocode\Acl\Concerns\HasTenant;
+use Ipsocode\Acl\Concerns\InWorkspaces;
 use Ipsocode\Acl\Concerns\IsTeam;
 use Ipsocode\Acl\Contracts\RoleDefinition;
 use Ipsocode\Acl\Contracts\Team;
@@ -49,4 +50,9 @@ class FixtureFactory extends Factory
 class FixtureUser extends Model
 {
     use HasTenant;
+}
+
+class FixtureStore extends Model
+{
+    use InWorkspaces;
 }

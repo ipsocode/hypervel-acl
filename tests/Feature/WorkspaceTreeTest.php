@@ -117,8 +117,11 @@ class WorkspaceTreeTest extends WorkspaceTestCase
     {
         config(['acl.key_type' => $keyType]);
 
+        Schema::dropIfExists(Workspaces::MODEL_TABLE);
         Schema::dropIfExists('acl_workspaces');
         (require __DIR__ . '/../../database/migrations/2026_10_29_000004_create_acl_workspaces_table.php')->up();
+
+        $this->assertSame($keyType === 'id' ? 'integer' : 'varchar', Schema::getColumnType(Workspaces::MODEL_TABLE, 'model_id'));
 
         foreach (['_lft', '_rgt', 'depth', 'parent_id'] as $column) {
             $this->assertTrue(Schema::hasColumn('acl_workspaces', $column));

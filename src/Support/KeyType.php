@@ -140,6 +140,18 @@ enum KeyType: string
     }
 
     /**
+     * Add a column that holds a key of this type, without a foreign key.
+     */
+    public function column(Blueprint $table, string $column): ColumnDefinition
+    {
+        return match ($this) {
+            self::Id => $table->unsignedBigInteger($column),
+            self::Uuid => $table->uuid($column),
+            self::Ulid => $table->ulid($column),
+        };
+    }
+
+    /**
      * Add the nested set columns and indexes, with a parent column of this key type, to a table.
      *
      * @param list<string> $scopes
