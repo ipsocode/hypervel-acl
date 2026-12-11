@@ -99,6 +99,56 @@ class OrgRoles
     }
 
     /**
+     * Move every org role held in one workspace of a tenant to another, and return how many moved.
+     *
+     * Two writes whatever the count: the org roles the user already holds in the target are deleted, the
+     * rest are moved. Only each moved user's cached assignments are invalidated, under both workspaces.
+     */
+    public function moveWorkspace(int|string|null $tenant, int|string $from, int|string $to): int
+    {
+        $table = Config::modelHasRolesTable();
+        $workspace = $this->workspaceColumn();
+        $role = $table . '.' . $this->registrar->pivotRole;
+        $morph = $table . '.model_type';
+        $user = $this->userColumn();
+        $tenantColumn = Teams::tenantColumn();
+
+        return DB::transaction(function () use ($tenant, $from, $to, $table, $workspace, $role, $morph, $user, $tenantColumn): int {
+            $roleIds = fn (QueryBuilder $query) => $query->select(Config::rolesTable() . '.id')
+                ->from(Config::rolesTable())
+                ->where('name', 'like', Teams::ROLE_PREFIX . '%')
+                ->when($tenantColumn !== null, fn (QueryBuilder $roles) => $roles->where(Config::rolesTable() . '.' . $tenantColumn, $tenant));
+
+            $moved = DB::table($table)->whereIn($role, $roleIds)->where($workspace, $from)->get([$morph . ' as type', $user . ' as key']);
+
+            if ($moved->isEmpty()) {
+                return 0;
+            }
+
+            // A user who holds the team in the target already keeps that one.
+            DB::table($table)->whereIn($role, $roleIds)->where($workspace, $from)
+                ->whereExists(fn (QueryBuilder $held) => $held->from($table . ' as held')
+                    ->whereColumn('held.' . $this->registrar->pivotRole, $role)
+                    ->whereColumn('held.model_type', $morph)
+                    ->whereColumn('held.' . Config::morphKey(), $user)
+                    ->where('held.' . Config::teamForeignKey(), $to))
+                ->delete();
+
+            DB::table($table)->whereIn($role, $roleIds)->where($workspace, $from)->update([$workspace => $to]);
+
+            $partition = $this->registrar->resolvePartition();
+
+            foreach ($moved as $row) {
+                foreach ([$from, $to] as $team) {
+                    $this->registrar->invalidateModelRoleCacheForIdentityAfterMutation($row->type, $row->key, $partition, $team);
+                }
+            }
+
+            return $moved->count();
+        });
+    }
+
+    /**
      * Get the column that holds the name of the team's role.
      */
     public function roleName(): string

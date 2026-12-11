@@ -117,6 +117,17 @@ class Teams
     }
 
     /**
+     * Move every org role held in one workspace of the current tenant to another, and return how many
+     * moved. A user who already holds the team in the target keeps that one.
+     */
+    public static function moveWorkspace(int|string $from, int|string $to): int
+    {
+        $column = static::tenantColumn();
+
+        return Container::getInstance()->make(OrgRoles::class)->moveWorkspace($column === null ? null : Tenant::required(), $from, $to);
+    }
+
+    /**
      * Get the tenant's Globals team, creating it: with workspaces on, a team without an inherited
      * team inherits it, so its roles are held by everyone in the tenant.
      *

@@ -14,6 +14,7 @@ use Ipsocode\Acl\Access\TeamRoles;
 use Ipsocode\Acl\Contracts\Team;
 use Ipsocode\Acl\Events\OrgRoleAdding;
 use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
+use Ipsocode\Acl\Exceptions\UserNotInTeam;
 use Ipsocode\Acl\Support\Config;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Support\Workspaces;
@@ -190,6 +191,40 @@ trait IsTeam
             }
 
             $orgs->assign($user, app(TeamRoles::class)->of($this), $workspace);
+        }));
+    }
+
+    /**
+     * Move a user's org role of the team from one workspace to another, in one transaction.
+     *
+     * @throws UserNotInTeam when the user does not hold the team in the workspace it is moved from
+     * @throws UserAlreadyInTeam when the user holds an org role that references the workspace it is moved to
+     */
+    public function moveUser(Model $user, int|string $from, int|string $to): void
+    {
+        $orgs = app(OrgRoles::class);
+
+        Tenant::run($this->tenant(), fn () => DB::transaction(function () use ($orgs, $user, $from, $to): void {
+            /** @var string $keyName */
+            $keyName = $user->getKeyName();
+
+            // As in addUser(), the user's row serializes concurrent changes to their org roles.
+            $user->newQuery()->whereKey($user->getKey())->lockForUpdate()->value($keyName);
+
+            $held = $orgs->forTeam($this)
+                ->where(PermissionConfig::modelHasRolesTable() . '.model_type', $user->getMorphClass())
+                ->where($orgs->userColumn(), $user->getKey())
+                ->where($orgs->workspaceColumn(), $from)
+                ->exists();
+
+            throw_unless($held, UserNotInTeam::class, 'The user does not hold the team in the workspace it is moved from.');
+
+            app('events')->dispatch(new OrgRoleAdding($this, $user, $to, $from));
+
+            $roles = app(TeamRoles::class)->of($this);
+
+            $orgs->remove($user, $roles, $from);
+            $orgs->assign($user, $roles, $to);
         }));
     }
 

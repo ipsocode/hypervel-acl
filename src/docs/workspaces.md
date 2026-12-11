@@ -56,6 +56,22 @@ $ops->removeUser($user, [$north->id, $south->id]);
 
 A user may hold several org roles, in any teams, but not in workspaces that reference each other: the same workspace, one above or beneath the other, or the home workspace together with any other. Before the org role is written, the `OrgRoleAdding` event is dispatched and the package refuses a conflict with a `UserAlreadyInTeam` exception. Adding the same team in the same workspace again changes nothing.
 
+To change the workspace a user holds a team in, move the org role. The user keeps it throughout: it is removed and assigned again in one transaction, which locks the user's row as `addUser` does and fails, leaving the old org role in place, when the new one is refused.
+
+```php
+$ops->moveUser($user, $north->id, $south->id);
+```
+
+`moveUser` throws a `UserNotInTeam` exception when the user does not hold the team in the first workspace. The `OrgRoleAdding` event is dispatched for the new workspace with the old one in its `from` property, which the package leaves out of its comparison, so an org role may move to a workspace above or beneath the one it leaves.
+
+To move everyone at once, for example when a workspace closes, use `Teams::moveWorkspace()`. It moves every org role held in one workspace of the current tenant to another and returns how many moved, in two queries however many there are. A user who already holds the team in the target keeps that one.
+
+```php
+Teams::moveWorkspace($north->id, $south->id);
+```
+
+Both invalidate only the cached assignments of the users they move.
+
 Moving a workspace changes which workspaces an org role covers, and writes nothing. Deleting one removes the org roles and other assignments held in it, and the roles that belong to it alone.
 
 <a name="the-current-workspace"></a>

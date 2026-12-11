@@ -31,6 +31,13 @@ class EnsureOrgRolesAreUnrelated
                 ->where($this->orgs->roleName(), Teams::roleName($event->team))
                 ->where($this->orgs->workspaceColumn(), $event->workspace));
 
+        // A moved org role leaves its old workspace, so that one is not compared.
+        if ($event->from !== null) {
+            $held->whereNot(fn ($query) => $query
+                ->where($this->orgs->roleName(), Teams::roleName($event->team))
+                ->where($this->orgs->workspaceColumn(), $event->from));
+        }
+
         if ((string) $event->workspace !== (string) Workspace::HOME) {
             $this->reach->whereRelated($held, $this->orgs->workspaceColumn(), $event->workspace);
         }
