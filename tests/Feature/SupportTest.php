@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Database\Migrations\Migrator;
+use Hypervel\Permission\PermissionRegistrar;
 use Ipsocode\Acl\AclServiceProvider;
 use Ipsocode\Acl\Database\Seeders\AclSeeder as BaseSeeder;
 use Ipsocode\Acl\Exceptions\TenantNotEnabled;
@@ -24,6 +25,11 @@ class SupportTest extends TestCase
         $this->assertSame('', PlainRole::Plain->description());
         $this->assertNull(PlainRole::Plain->mirrors());
         $this->assertInstanceOf(BaseSeeder::class, new AclSeeder);
+    }
+
+    public function testNoPartitionIsConfiguredWithTenantsOff(): void
+    {
+        $this->assertFalse(PermissionRegistrar::partitioningEnabled());
     }
 
     public function testMakeAclSeederWritesTheStub(): void

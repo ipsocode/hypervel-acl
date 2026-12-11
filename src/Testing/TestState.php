@@ -7,8 +7,6 @@ namespace Ipsocode\Acl\Testing;
 use Hypervel\Testing\PHPUnit\AfterEachTestCleanup;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Models\AclWorkspace;
-use Ipsocode\Acl\Models\Permission;
-use Ipsocode\Acl\Models\Role;
 
 /**
  * Package-level test-state registrar.
@@ -29,8 +27,6 @@ class TestState
      */
     public static function flushState(): void
     {
-        Role::flushConfiguredKeyType();
-        Permission::flushConfiguredKeyType();
         AclTeam::flushConfiguredKeyType();
         AclWorkspace::flushConfiguredKeyType();
     }

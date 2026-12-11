@@ -6,6 +6,7 @@ namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Database\Eloquent\Model;
 use Hypervel\Http\Request;
+use Hypervel\Permission\Models\Role;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Permission\Support\Config;
 use Hypervel\Support\Facades\DB;
@@ -13,7 +14,6 @@ use Hypervel\Testbench\Attributes\WithConfig;
 use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Models\AclWorkspace;
-use Ipsocode\Acl\Models\Role;
 use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tests\Fixtures\AppWorkspace;
 use Ipsocode\Acl\Tests\WorkspaceTestCase;

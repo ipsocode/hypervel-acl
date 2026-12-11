@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Tests\Feature;
 
-use Hypervel\Contracts\Foundation\Application;
 use Hypervel\Database\Eloquent\ModelNotFoundException;
 use Hypervel\Support\Facades\DB;
+use Hypervel\Testbench\Attributes\WithConfig;
 use Ipsocode\Acl\Models\AclWorkspace;
 use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tenant;
@@ -16,16 +16,11 @@ use LogicException;
 
 use function Hypervel\Coroutine\parallel;
 
+// The provider registers the partition before defineEnvironment() runs, so the tenant is set here, and the whole column group, which a partial value would replace.
+#[WithConfig('acl.tenant', true)]
+#[WithConfig('acl.column_names', ['teams_inherit_key' => 'inherit_id', 'tenant_foreign_key' => 'tenant'])]
 class WorkspaceTenantTest extends WorkspaceTestCase
 {
-    protected function defineEnvironment(Application $app): void
-    {
-        parent::defineEnvironment($app);
-
-        $app->get('config')->set('acl.tenant', true);
-        $app->get('config')->set('acl.column_names.tenant_foreign_key', 'tenant');
-    }
-
     public function testAWorkspaceOfAnotherTenantDoesNotExist(): void
     {
         $theirs = Tenant::run('other', fn () => AclWorkspace::create(['name' => 'Theirs']));

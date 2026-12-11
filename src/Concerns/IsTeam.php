@@ -17,6 +17,7 @@ use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Support\Config;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Support\Workspaces;
+use Ipsocode\Acl\Tenant;
 use Ipsocode\Acl\Workspace;
 
 /**
@@ -171,7 +172,8 @@ trait IsTeam
         $workspaces = Workspaces::enabled();
         $workspace = $workspaces ? ($workspace ?? Workspaces::topKey()) : Workspace::HOME;
 
-        DB::transaction(function () use ($user, $workspace, $workspaces): void {
+        // The framework needs a tenant for the role lookup, and the team's own decides, whichever one the caller acts in.
+        Tenant::run($this->tenant(), fn () => DB::transaction(function () use ($user, $workspace, $workspaces): void {
             /** @var string $keyName */
             $keyName = $user->getKeyName();
 
@@ -188,7 +190,7 @@ trait IsTeam
             }
 
             $orgs->assign($user, app(TeamRoles::class)->of($this), $workspace);
-        });
+        }));
     }
 
     /**
@@ -201,7 +203,7 @@ trait IsTeam
     {
         $orgs = app(OrgRoles::class);
 
-        DB::transaction(function () use ($orgs, $user, $workspace): void {
+        Tenant::run($this->tenant(), fn () => DB::transaction(function () use ($orgs, $user, $workspace): void {
             if (! Workspaces::enabled()) {
                 $orgs->remove($user, app(TeamRoles::class)->of($this), Workspace::HOME);
 
@@ -224,6 +226,6 @@ trait IsTeam
                     $orgs->remove($user, $roles, $key);
                 }
             }
-        });
+        }));
     }
 }

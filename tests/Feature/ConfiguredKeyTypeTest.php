@@ -6,7 +6,6 @@ namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Testing\PHPUnit\AfterEachTestCleanup;
 use Ipsocode\Acl\Models\AclTeam;
-use Ipsocode\Acl\Models\Role;
 use Ipsocode\Acl\Testing\TestState;
 use Ipsocode\Acl\Tests\TestCase;
 
@@ -26,13 +25,11 @@ class ConfiguredKeyTypeTest extends TestCase
     public function testFlushingTheStateResolvesTheKeyTypeAgain(): void
     {
         $this->assertFalse((new AclTeam)->usesUniqueIds());
-        $this->assertFalse((new Role)->usesUniqueIds());
 
         config(['acl.key_type' => 'uuid']);
         TestState::flushState();
 
         $this->assertTrue((new AclTeam)->usesUniqueIds());
-        $this->assertTrue((new Role)->usesUniqueIds());
         $this->assertSame('string', (new AclTeam)->getKeyType());
     }
 

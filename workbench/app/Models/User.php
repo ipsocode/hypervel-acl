@@ -20,6 +20,14 @@ class User extends Authenticatable
 
     protected array $hidden = ['password', 'remember_token'];
 
+    /**
+     * Get the home tenant, kept apart from the partition column so a user may hold org roles in several tenants.
+     */
+    public function tenantKey(): int|string|null
+    {
+        return $this->getAttribute('home_tenant');
+    }
+
     protected static function newFactory(): UserFactory
     {
         return UserFactory::new();

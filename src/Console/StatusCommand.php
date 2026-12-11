@@ -70,6 +70,13 @@ class StatusCommand extends Command
             $problems[] = [StatusSection::General, "acl.key_type is {$configured} but the permissions table uses {$actual->value} keys: set it to null or to {$actual->value}."];
         }
 
+        $role = Config::roleModel();
+
+        // The package's own tables follow acl.key_type, but the role model generates its keys: an application adds HasUuids or HasUlids to it.
+        if ($configured !== null && KeyType::fromModel($role)->value !== $configured) {
+            $problems[] = [StatusSection::General, "acl.key_type is {$configured} but {$role} generates " . KeyType::fromModel($role)->value . ' keys: give the role model the matching HasUuids or HasUlids trait, or set acl.key_type to null.'];
+        }
+
         foreach ($this->userTableProblems() as $problem) {
             $problems[] = [StatusSection::General, $problem];
         }

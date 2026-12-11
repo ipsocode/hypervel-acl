@@ -7,6 +7,7 @@ namespace Ipsocode\Acl\Tests\Feature;
 use Hypervel\Database\Schema\Blueprint;
 use Hypervel\Permission\Guard;
 use Hypervel\Support\Facades\Schema;
+use Ipsocode\Acl\Tests\Fixtures\UlidRole;
 use Ipsocode\Acl\Tests\Fixtures\UuidUser;
 use Ipsocode\Acl\Tests\TestCase;
 
@@ -18,7 +19,7 @@ class StatusTest extends TestCase
 
         $this->artisan('acl:status')
             ->expectsOutputToContain('active')
-            ->expectsOutputToContain('add_tenant_column')
+            ->expectsOutputToContain('add_tenant_partition')
             ->expectsOutputToContain('pending')
             ->assertExitCode(0);
     }
@@ -47,6 +48,17 @@ class StatusTest extends TestCase
         config(['acl.key_type' => 'uuid']);
 
         $this->artisan('acl:status')->expectsOutputToContain('permissions table uses id keys')->assertExitCode(1);
+    }
+
+    public function testStatusFailsWhenTheRoleModelGeneratesAnotherKeyTypeThanTheConfiguredOne(): void
+    {
+        config(['acl.key_type' => 'uuid']);
+
+        $this->artisan('acl:status')->expectsOutputToContain('generates id keys')->assertExitCode(1);
+
+        config(['acl.key_type' => 'ulid', 'permission.models.role' => UlidRole::class]);
+
+        $this->artisan('acl:status')->doesntExpectOutputToContain('generates')->assertExitCode(1);
     }
 
     public function testStatusFailsWhenTheUserModelGeneratesAnotherKeyTypeThanItsTable(): void
@@ -80,18 +92,18 @@ class StatusTest extends TestCase
 
         $this->artisan('acl:status', ['--only' => ['tenant']])
             ->expectsOutputToContain('Permission package')
-            ->expectsOutputToContain('add_tenant_column')
+            ->expectsOutputToContain('add_tenant_partition')
             ->doesntExpectOutputToContain('Workspace model')
             ->doesntExpectOutputToContain('Guards')
             ->assertExitCode(0);
 
         $this->artisan('acl:status', ['--only' => ['workspace']])
             ->expectsOutputToContain('Workspace model')
-            ->doesntExpectOutputToContain('add_tenant_column')
+            ->doesntExpectOutputToContain('add_tenant_partition')
             ->assertExitCode(0);
 
         $this->artisan('acl:status', ['--only' => ['tenant', 'workspace']])
-            ->expectsOutputToContain('add_tenant_column')
+            ->expectsOutputToContain('add_tenant_partition')
             ->expectsOutputToContain('Workspace model')
             ->assertExitCode(0);
     }

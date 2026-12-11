@@ -73,7 +73,7 @@ class SetupTest extends TestCase
             $this->assertStringContainsString('_add_team_inheritance.php', $created);
             $this->assertStringContainsString('_create_acl_team_role_table.php', $created);
             $this->assertStringContainsString('_add_tenant_column.php', $created);
-            $this->assertStringContainsString('_lead_tenant_unique_keys.php', $created);
+            $this->assertStringContainsString('_add_tenant_partition.php', $created);
             $this->assertStringNotContainsString('_create_acl_teams_table.php', $created);
 
             // Everything exists now: the stubs are skipped and nothing is created again.
@@ -94,7 +94,8 @@ class SetupTest extends TestCase
 
             $created = implode(' ', array_map('basename', array_diff(glob(database_path('migrations/*')), $before)));
             $this->assertStringNotContainsString('_add_team_inheritance.php', $created);
-            $this->assertStringContainsString('_add_tenant_column.php', $created);
+            $this->assertStringNotContainsString('_add_tenant_column.php', $created);
+            $this->assertStringContainsString('_add_tenant_partition.php', $created);
         } finally {
             array_map('unlink', array_diff(glob(database_path('migrations/*')), $before));
         }

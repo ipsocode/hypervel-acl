@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Http\Request;
+use Hypervel\Permission\Models\Role;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\DB;
 use Hypervel\Support\Facades\Schema;
@@ -12,7 +13,6 @@ use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Http\Middleware\ResolveAcl;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Models\AclWorkspace;
-use Ipsocode\Acl\Models\Role;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tenant;
@@ -138,18 +138,15 @@ class WorkspaceTest extends WorkspaceTestCase
         $this->assertSame(0, DB::table('roles')->where('name', 'editor')->whereNotNull('team_id')->count());
     }
 
-    public function testOnlyTheTenantHasItsOwnCacheKey(): void
+    public function testAWorkspaceHasNoCacheKeyOfItsOwn(): void
     {
         $registrar = $this->app->make(PermissionRegistrar::class);
 
         $home = $registrar->getCacheKey();
         $north = Workspace::run($this->north->id, fn () => $registrar->getCacheKey());
-        $tenant = Tenant::run('acme', fn () => Workspace::run($this->north->id, fn () => $registrar->getCacheKey()));
 
         // A workspace is the framework's team, not a partition: it has no cache of its own.
         $this->assertSame($home, $north);
-        $this->assertNotSame($home, $tenant);
-        $this->assertStringContainsString(':tenant:', $tenant);
     }
 
     public function testTheTreeAnswersAncestorsAndDescendants(): void

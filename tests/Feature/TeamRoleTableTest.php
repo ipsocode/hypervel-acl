@@ -6,11 +6,11 @@ namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Database\Schema\Blueprint;
 use Hypervel\Permission\Exceptions\RoleDoesNotExist;
+use Hypervel\Permission\Models\Role;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\DB;
 use Hypervel\Support\Facades\Schema;
 use Ipsocode\Acl\Models\AclTeam;
-use Ipsocode\Acl\Models\Role;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Tests\Fixtures\AppTeam;
 use Ipsocode\Acl\Tests\TestCase;

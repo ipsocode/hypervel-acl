@@ -5,26 +5,21 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Tests\Feature;
 
 use ArrayObject;
-use Hypervel\Contracts\Foundation\Application;
+use Hypervel\Permission\Models\Role;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\Artisan;
+use Hypervel\Testbench\Attributes\WithConfig;
 use InvalidArgumentException;
 use Ipsocode\Acl\Models\AclWorkspace;
-use Ipsocode\Acl\Models\Role;
 use Ipsocode\Acl\Tenant;
 use Ipsocode\Acl\Tests\WorkspaceTestCase;
 use Workbench\App\Models\User;
 
+// The provider registers the partition before defineEnvironment() runs, so the tenant is set here, and the whole column group, which a partial value would replace.
+#[WithConfig('acl.tenant', true)]
+#[WithConfig('acl.column_names', ['teams_inherit_key' => 'inherit_id', 'tenant_foreign_key' => 'tenant'])]
 class TenantConsoleTest extends WorkspaceTestCase
 {
-    protected function defineEnvironment(Application $app): void
-    {
-        parent::defineEnvironment($app);
-
-        $app->get('config')->set('acl.tenant', true);
-        $app->get('config')->set('acl.column_names.tenant_foreign_key', 'tenant');
-    }
-
     protected function defineDatabaseMigrations(): void
     {
         parent::defineDatabaseMigrations();
@@ -67,8 +62,8 @@ class TenantConsoleTest extends WorkspaceTestCase
     public function testAWorkspaceRunsItsCommandInItsOwnTenant(): void
     {
         $acme = AclWorkspace::create(['name' => 'acme branch', 'tenant' => 'acme']);
-        Role::create(['name' => 'acme-only', 'tenant' => 'acme']);
-        Role::create(['name' => 'globex-only', 'tenant' => 'globex']);
+        Tenant::run('acme', fn () => Role::create(['name' => 'acme-only']));
+        Tenant::run('globex', fn () => Role::create(['name' => 'globex-only']));
 
         $report = $this->probe(['--workspace' => (string) $acme->id]);
 
@@ -79,7 +74,7 @@ class TenantConsoleTest extends WorkspaceTestCase
 
     public function testTenantSelectsTheTenantToSeed(): void
     {
-        Role::create(['name' => 'acme-only', 'tenant' => 'acme']);
+        Tenant::run('acme', fn () => Role::create(['name' => 'acme-only']));
 
         $report = $this->probe(['--tenant' => 'globex']);
 

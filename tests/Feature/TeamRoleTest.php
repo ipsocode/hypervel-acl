@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Permission\Exceptions\RoleDoesNotExist;
+use Hypervel\Permission\Models\Role;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\DB;
 use Ipsocode\Acl\Models\AclTeam;
-use Ipsocode\Acl\Models\Role;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Tests\TestCase;
 use Workbench\App\Models\User;
