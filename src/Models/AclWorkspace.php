@@ -82,6 +82,14 @@ class AclWorkspace extends Model
     }
 
     /**
+     * Fire the deleting event of each workspace beneath a deleted one, so its org roles go with it.
+     */
+    protected function shouldFireDescendantEvents(): bool
+    {
+        return true;
+    }
+
+    /**
      * Get the tenant whose tree this workspace is in, for the lock that serializes its writes.
      */
     protected function treeTenant(): int|string|null

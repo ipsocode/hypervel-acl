@@ -6,6 +6,7 @@
 - [Org Roles](#org-roles)
 - [The Current Workspace](#the-current-workspace)
 - [Seeding Roles](#seeding-roles)
+- [Caching](#caching)
 - [Workspaces in the API](#workspaces-in-the-api)
 
 <a name="introduction"></a>
@@ -85,6 +86,21 @@ Outside a request, use `Workspace::run($id, fn () => ...)` and set the permissio
 ## Seeding Roles
 
 Roles and permissions are seeded once, whatever the number of workspaces: every team may hold them.
+
+<a name="caching"></a>
+## Caching
+
+The package keeps no cache of its own for the workspace tree: the tree is read from its bounds, so the permission cache is the only one. A change touches as little of it as it can. It never flushes the permission cache, so an org role change invalidates the assignments of the user it concerns and no other user's:
+
+| Change | Other users' assignments | Catalog entry | Assignment token |
+|---|---|---|---|
+| `addUser`, `removeUser`, `moveUser`, `moveWorkspace` | kept | kept | unchanged |
+| Moving, renaming or deleting a workspace | kept | kept | unchanged |
+| Renaming a team | kept | kept | unchanged |
+| `syncTeamRoles`, changing a team's inherited team, changing the permissions of a role a team holds | kept | replaced | unchanged |
+| Deleting a team | discarded | replaced | rotated |
+
+Deleting a team deletes its role, and the framework rotates a tenant's assignment token when a role is deleted, so every user of the tenant has their assignments read again on the next check. Deleting a workspace removes the org roles held in it and beneath it, and the next check of each of those users fails there.
 
 <a name="workspaces-in-the-api"></a>
 ## Workspaces in the API
