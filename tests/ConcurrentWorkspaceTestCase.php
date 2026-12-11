@@ -9,7 +9,7 @@ use Hypervel\Foundation\Testing\DatabaseMigrations;
 use Ipsocode\Acl\Models\AclWorkspace;
 
 /**
- * A workspace test case for tests that run queries concurrently. Each coroutine needs a connection of its own, so the test cannot sit inside the one transaction RefreshDatabase shares; DatabaseMigrations commits its writes and rebuilds the schema instead.
+ * A workspace test case for tests that run queries concurrently. On a server database each coroutine needs a connection of its own, so the test cannot sit inside the one transaction RefreshDatabase shares; DatabaseMigrations commits its writes and rebuilds the schema instead.
  */
 abstract class ConcurrentWorkspaceTestCase extends AclTestCase
 {
@@ -28,11 +28,10 @@ abstract class ConcurrentWorkspaceTestCase extends AclTestCase
 
         $connection = 'database.connections.' . $config->get('database.default');
 
-        // SQLite has one writer, and its driver never yields, so coroutines cannot overlap their queries on it.
-        if ($config->get($connection . '.driver') === 'sqlite') {
-            $this->markTestSkipped('Concurrent queries need a server database.');
+        // A server driver yields on each query, so concurrent coroutines need a connection each; the SQLite driver
+        // never yields mid-query, so there they share the one connection.
+        if ($config->get($connection . '.driver') !== 'sqlite') {
+            $config->set($connection . '.pool.testing_enabled', true);
         }
-
-        $config->set($connection . '.pool.testing_enabled', true);
     }
 }
