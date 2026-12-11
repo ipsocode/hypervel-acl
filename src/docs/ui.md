@@ -55,7 +55,11 @@ The pages call `{path}/acl-api`, and send the `X-XSRF-TOKEN` cookie value, so th
 
 ## Workspaces
 
-With `acl.workspace` on, the header shows the workspace the session acts in. Enter another workspace key and press Enter, or leave the field, to switch: the UI sends it as the `X-Workspace` header, which the workspace resolver reads and keeps in the session. Emptying the field sends an empty header, which makes the resolver forget that selection and fall back to your default. With the package's workspace model, the Workspaces screen lists the tree beneath that workspace and the workspaces the signed-in user's org roles cover, and creates, moves and deletes workspaces; it is not shown for flat workspaces.
+The header reads [what you can reach](api.md#the-reach-of-a-user). With `acl.tenant` on, it shows the tenant the session acts in, and a select to change it when you hold org roles in more than one. With `acl.workspace` on, it does the same for the workspace, listing the workspaces your org roles cover in tree order, indented by depth. The choice goes out as the `X-Tenant` and `X-Workspace` headers, which the resolvers read and keep in the session, and the screen in view loads again. Choosing a tenant forgets the workspace, since each tenant has workspaces of its own. With one choice, the header only shows where you are.
+
+On the Teams screen, each member row shows the workspace the team is held in, and Move changes it to another workspace within your reach. A refused move leaves the row as it was and shows the reason beside the picker.
+
+With the package's workspace model, the Workspaces screen lists the tree beneath the workspace you act in and the workspaces your org roles cover, and creates, moves and deletes workspaces. The root has no delete control and cannot be moved. The screen is not shown for flat workspaces.
 
 ## Rebuilding the bundle
 

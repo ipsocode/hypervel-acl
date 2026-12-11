@@ -23,7 +23,9 @@ function mount(overrides: Partial<Api> = {}) {
         post: vi.fn(),
         put: vi.fn(async () => ({ data: {} })) as Api['put'],
         delete: vi.fn(),
+        patch: vi.fn(),
         setWorkspace: vi.fn(),
+        setTenant: vi.fn(),
         ...overrides,
     };
 

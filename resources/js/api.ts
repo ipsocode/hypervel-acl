@@ -14,8 +14,10 @@ export interface Api {
     get<T>(url: string): Promise<T>;
     post<T>(url: string, body?: unknown): Promise<T>;
     put<T>(url: string, body?: unknown): Promise<T>;
+    patch<T>(url: string, body?: unknown): Promise<T>;
     delete(url: string, query?: Record<string, string>): Promise<void>;
     setWorkspace(workspace: string | null): void;
+    setTenant(tenant: string | null): void;
 }
 
 export /**
@@ -37,11 +39,12 @@ function csrfHeaders(): Record<string, string> {
 /**
  * The data layer both frontends share: the management controllers behind `{path}/acl-api`.
  * A 422 carries its field errors; any other failure its message. The workspace the session acts
- * in is sent with every call; an empty one asks the server to forget the selection.
+ * in, and the tenant, are sent with every call; an empty one asks the server to forget the selection.
  */
-export function createApi(path: string, initialWorkspace: string | null = null): Api {
+export function createApi(path: string, initialWorkspace: string | null = null, initialTenant: string | null = null): Api {
     const base = `${path}/acl-api`;
     let workspace = initialWorkspace;
+    let tenant = initialTenant;
 
     async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
         const headers: Record<string, string> = {
@@ -52,6 +55,10 @@ export function createApi(path: string, initialWorkspace: string | null = null):
 
         if (workspace !== null) {
             headers['X-Workspace'] = workspace;
+        }
+
+        if (tenant !== null) {
+            headers['X-Tenant'] = tenant;
         }
 
         if (body !== undefined) {
@@ -86,9 +93,13 @@ export function createApi(path: string, initialWorkspace: string | null = null):
         get: (url) => request('GET', url),
         post: (url, body) => request('POST', url, body ?? {}),
         put: (url, body) => request('PUT', url, body ?? {}),
+        patch: (url, body) => request('PATCH', url, body ?? {}),
         delete: (url, query) => request('DELETE', query ? `${url}?${new URLSearchParams(query)}` : url),
         setWorkspace(value) {
             workspace = value;
+        },
+        setTenant(value) {
+            tenant = value;
         },
     };
 }

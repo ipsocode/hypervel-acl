@@ -51,6 +51,23 @@ it('sends a body as JSON and the acting workspace with every call', async () => 
     expect(fetchMock.mock.calls[2][1].headers['X-Workspace']).toBe('');
 });
 
+it('sends the chosen tenant and a patch body', async () => {
+    fetchMock.mockImplementation(async () => reply(200, { data: {} }));
+    const api = createApi('/acl-admin', null, 'acme');
+
+    await api.patch('teams/1/users/2', { from: 1, to: 2 });
+
+    const init = fetchMock.mock.calls[0][1];
+
+    expect(init.method).toBe('PATCH');
+    expect(init.body).toBe('{"from":1,"to":2}');
+    expect(init.headers['X-Tenant']).toBe('acme');
+
+    api.setTenant('globex');
+    await api.get('roles');
+    expect(fetchMock.mock.calls[1][1].headers['X-Tenant']).toBe('globex');
+});
+
 it('sends no workspace header until one is known', async () => {
     fetchMock.mockResolvedValue(reply(200, { data: [] }));
 

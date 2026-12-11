@@ -20,7 +20,9 @@ it('updates the team a failed save created instead of creating a second', async 
         post: vi.fn(async () => ({ data: team })) as Api['post'],
         put: vi.fn(async (url: string, body?: unknown) => (url.endsWith('/roles') ? roles(url, body) : { data: team })) as Api['put'],
         delete: vi.fn(),
+        patch: vi.fn(),
         setWorkspace: vi.fn(),
+        setTenant: vi.fn(),
     };
 
     render(
@@ -48,7 +50,9 @@ it('sends and shows the inherited team under a custom key', async () => {
         post: vi.fn(),
         put: vi.fn(async () => ({ data: child })) as Api['put'],
         delete: vi.fn(),
+        patch: vi.fn(),
         setWorkspace: vi.fn(),
+        setTenant: vi.fn(),
     };
 
     render(
@@ -63,4 +67,48 @@ it('sends and shows the inherited team under a custom key', async () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Save team' }));
 
     await waitFor(() => expect(api.put).toHaveBeenCalledWith('teams/2', { name: 'Ops', parent_team_id: '1' }));
+});
+
+it('moves a member and updates the row, and shows why a move is refused', async () => {
+    const north = { id: 7, name: 'North', kind: null };
+    const south = { id: 9, name: 'South', kind: null };
+    const refused = new ApiError(409, 'Refused.', { _: ['A user cannot hold org roles in workspaces that reference each other.'] });
+    const patch = vi.fn().mockRejectedValueOnce(refused).mockResolvedValue({ data: { user: 5, workspace: south } });
+    const api: Api = {
+        get: vi.fn(async (url: string) => {
+            if (url === 'teams') return { data: [{ id: 3, name: 'Ops', tenant: null, inherit_id: null, roles: [] }] };
+            if (url === 'teams/3/users') return { data: [{ user: 5, workspace: north }] };
+            if (url === 'workspaces') return { data: [{ id: 7, name: 'North', kind: null, tenant: null, parent_id: null, meta: null }, { id: 9, name: 'South', kind: null, tenant: null, parent_id: null, meta: null }] };
+
+            return { data: [] };
+        }) as Api['get'],
+        post: vi.fn(),
+        put: vi.fn(),
+        patch: patch as Api['patch'],
+        delete: vi.fn(),
+        setWorkspace: vi.fn(),
+        setTenant: vi.fn(),
+    };
+
+    render(
+        <AclContext.Provider value={{ api, boot: { ...boot, workspaces: true, workspaceModel: true } }}>
+            <TeamsPage />
+        </AclContext.Provider>,
+    );
+
+    await userEvent.click(await screen.findByRole('button', { name: /Ops/ }));
+    expect(await screen.findByText('in North')).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Move' }));
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Move to' }), '9');
+    await userEvent.click(screen.getByRole('button', { name: 'Move member' }));
+
+    // A refused move leaves the row as it was and says why.
+    expect(await screen.findByText(/reference each other/)).toBeTruthy();
+    expect(screen.getByText('in North')).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Move member' }));
+
+    expect(await screen.findByText('in South')).toBeTruthy();
+    expect(patch).toHaveBeenLastCalledWith('teams/3/users/5', { from: 7, to: '9' });
 });
