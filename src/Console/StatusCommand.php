@@ -59,11 +59,22 @@ class StatusCommand extends Command
             $problems[] = [StatusSection::Tenant, 'acl.tenant is on but acl.column_names.tenant_foreign_key names no column.'];
         }
 
+        foreach ($this->workspaceTreeProblems() as $problem) {
+            $problems[] = [StatusSection::Workspace, $problem];
+        }
+
         $configured = Config::keyType();
         $actual = KeyType::fromPermissionsTable();
 
         if ($configured !== null && $actual !== null && $actual->value !== $configured) {
             $problems[] = [StatusSection::General, "acl.key_type is {$configured} but the permissions table uses {$actual->value} keys: set it to null or to {$actual->value}."];
+        }
+
+        $role = Config::roleModel();
+
+        // The package's own tables follow acl.key_type, but the role model generates its keys: an application adds HasUuids or HasUlids to it.
+        if ($configured !== null && KeyType::fromModel($role)->value !== $configured) {
+            $problems[] = [StatusSection::General, "acl.key_type is {$configured} but {$role} generates " . KeyType::fromModel($role)->value . ' keys: give the role model the matching HasUuids or HasUlids trait, or set acl.key_type to null.'];
         }
 
         foreach ($this->userTableProblems() as $problem) {
@@ -101,6 +112,47 @@ class StatusCommand extends Command
     }
 
     /**
+     * Get the problems of the workspace trees: no nested set columns, or, for a tenant, a broken tree.
+     *
+     * @return list<string>
+     */
+    protected function workspaceTreeProblems(): array
+    {
+        if (! Workspaces::enabled() || Workspaces::model() === null) {
+            return [];
+        }
+
+        $table = (new (Workspaces::model()))->getTable();
+
+        if (! Schema::hasColumn($table, '_lft')) {
+            return ["The workspace table [{$table}] has no nested set columns: run the add_workspace_nested_set migration."];
+        }
+
+        $column = Teams::tenantColumn();
+        $tenants = $column === null ? [null] : Workspaces::query()->withoutGlobalScopes()->distinct()->pluck($column)->all();
+        $problems = [];
+
+        foreach ($tenants as $tenant) {
+            $scope = $column === null ? [] : [$column => $tenant];
+            $label = $column === null ? 'The workspace tree' : "The workspace tree of tenant [{$tenant}]";
+            $model = Workspaces::model();
+
+            $roots = $model::scoped($scope)->whereIsRoot()->count(); // @phpstan-ignore staticMethod.notFound (a workspace model uses HasNode)
+            $errors = $model::scoped($scope)->getTotalErrors(); // @phpstan-ignore staticMethod.notFound (a workspace model uses HasNode)
+
+            if ($roots !== 1) {
+                $problems[] = "{$label} has {$roots} roots, not one.";
+            }
+
+            if ($errors > 0) {
+                $problems[] = "{$label} has {$errors} errors: repair it with fixTree().";
+            }
+        }
+
+        return $problems;
+    }
+
+    /**
      * Keep the rows of the shown sections, without their section.
      *
      * @param Closure(array{StatusSection, string}): bool $shown
@@ -129,7 +181,7 @@ class StatusCommand extends Command
     }
 
     /**
-     * Describe what is wrong with the users table the org roles table references.
+     * Describe what is wrong with the users table org roles are assigned to.
      *
      * @return list<string>
      */
@@ -144,7 +196,7 @@ class StatusCommand extends Command
         $user = new $model;
 
         if (! Schema::hasTable($user->getTable())) {
-            return ["The users table {$user->getTable()} does not exist: the org roles table references it, so migrate it first."];
+            return ["The users table {$user->getTable()} does not exist: org roles are assigned to its users, so migrate it first."];
         }
 
         /** @var string $keyName */
@@ -156,6 +208,6 @@ class StatusCommand extends Command
             return [];
         }
 
-        return ["The {$user->getTable()} table uses {$column->value} keys but {$model} generates {$generated->value} keys: the org roles table copies the model's, so give the model the matching HasUuids or HasUlids trait."];
+        return ["The {$user->getTable()} table uses {$column->value} keys but {$model} generates {$generated->value} keys: the permission tables' model key column takes the model's, so give the model the matching HasUuids or HasUlids trait."];
     }
 }

@@ -4,21 +4,25 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Tests\Feature;
 
-use Hypervel\Contracts\Foundation\Application;
 use Hypervel\Database\Eloquent\Model;
 use Hypervel\Http\Request;
+use Hypervel\Permission\Exceptions\PermissionPartitionNotResolved;
+use Hypervel\Permission\Exceptions\PermissionPartitionViolation;
+use Hypervel\Permission\Models\Permission;
+use Hypervel\Permission\Models\Role;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\DB;
 use Hypervel\Support\Facades\Schema;
+use Hypervel\Testbench\Attributes\WithConfig;
 use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Http\Controllers\TeamController;
 use Ipsocode\Acl\Http\Middleware\ResolveAcl;
 use Ipsocode\Acl\Models\AclTeam;
-use Ipsocode\Acl\Models\Permission;
-use Ipsocode\Acl\Models\Role;
-use Ipsocode\Acl\Permission\TenantPermissionRegistrar;
+use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Tenant;
+use Ipsocode\Acl\Tests\Fixtures\PartitionedUser;
 use Ipsocode\Acl\Tests\TestCase;
+use Ipsocode\Acl\Workspace;
 use LogicException;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\Response;
@@ -28,16 +32,11 @@ use Workbench\Database\Seeders\AclSeeder;
 
 use function Hypervel\Coroutine\parallel;
 
+// The provider registers the partition before defineEnvironment() runs, so the tenant is set here, and the whole column group, which a partial value would replace.
+#[WithConfig('acl.tenant', true)]
+#[WithConfig('acl.column_names', ['teams_inherit_key' => 'inherit_id', 'tenant_foreign_key' => 'tenant'])]
 class TenantTest extends TestCase
 {
-    protected function defineEnvironment(Application $app): void
-    {
-        parent::defineEnvironment($app);
-
-        $app->get('config')->set('acl.tenant', true);
-        $app->get('config')->set('acl.column_names.tenant_foreign_key', 'tenant');
-    }
-
     protected function defineDatabaseMigrations(): void
     {
         parent::defineDatabaseMigrations();
@@ -67,7 +66,7 @@ class TenantTest extends TestCase
         $team->syncTeamRoles($roles);
 
         $user = User::factory()->create();
-        $user->forceFill(['tenant' => $tenant])->save();
+        $user->forceFill(['home_tenant' => $tenant])->save();
         $team->addUser($user);
 
         return [$team, $user];
@@ -78,8 +77,8 @@ class TenantTest extends TestCase
      */
     protected function can(User $user, AclTeam $team, string $permission): bool
     {
-        return Tenant::run($team->tenant(), function () use ($user, $team, $permission): bool {
-            $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($team);
+        return Tenant::run($team->tenant(), function () use ($user, $permission): bool {
+            $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
 
             return User::find($user->id)->can($permission);
         });
@@ -93,7 +92,7 @@ class TenantTest extends TestCase
         $lead = AclTeam::create(['name' => 'Lead', 'tenant' => 'acme']);
         AclTeam::create(['name' => 'Other lead', 'tenant' => 'other', 'inherit_id' => $lead->id]);
 
-        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($team);
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::HOME);
 
         try {
             Tenant::run('acme', fn () => $this->app->make(TeamController::class)->destroy($lead->id));
@@ -114,9 +113,11 @@ class TenantTest extends TestCase
         $this->assertSame('acme', AclTeam::create(['name' => 'Ops', 'tenant' => 'acme'])->tenant());
     }
 
-    public function testTheFrameworkRegistrarIsTheTenantOne(): void
+    public function testTheFrameworkRegistrarPartitionsByTheTenant(): void
     {
-        $this->assertInstanceOf(TenantPermissionRegistrar::class, $this->app->make(PermissionRegistrar::class));
+        $this->assertSame(PermissionRegistrar::class, $this->app->make(PermissionRegistrar::class)::class);
+        $this->assertTrue(PermissionRegistrar::partitioningEnabled());
+        $this->assertSame('tenant', PermissionRegistrar::partitionColumn());
     }
 
     public function testRunRestoresThePreviousTenant(): void
@@ -181,7 +182,17 @@ class TenantTest extends TestCase
 
     public function testNothingIsCreatedWithoutATenant(): void
     {
-        foreach ([fn () => Role::create(['name' => 'auditor']), fn () => Permission::create(['name' => 'reports.view']), fn () => AclTeam::create(['name' => 'Ops']), fn () => (new AclSeeder)->run()] as $create) {
+        // The framework's partition refuses the roles and permissions, the package's scope the rest.
+        foreach ([fn () => Role::create(['name' => 'auditor']), fn () => Permission::create(['name' => 'reports.view']), fn () => Role::query()->count(), fn () => Permission::query()->exists(), fn () => (new AclSeeder)->run()] as $run) {
+            try {
+                $run();
+                $this->fail('A role or permission was reached without a tenant.');
+            } catch (PermissionPartitionNotResolved) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        foreach ([fn () => AclTeam::create(['name' => 'Ops'])] as $create) {
             try {
                 $create();
                 $this->fail('A row was created without a tenant.');
@@ -190,7 +201,7 @@ class TenantTest extends TestCase
             }
         }
 
-        $this->assertSame(0, Role::query()->count() + Permission::query()->count() + AclTeam::query()->count());
+        $this->assertSame(0, DB::table('roles')->count() + DB::table('permissions')->count() + DB::table('acl_teams')->count());
     }
 
     public function testEachTenantChecksAgainstItsOwnCatalog(): void
@@ -221,7 +232,6 @@ class TenantTest extends TestCase
         $globex = Tenant::run('globex', fn () => $registrar->getCacheKey());
 
         $this->assertNotSame($acme, $globex);
-        $this->assertStringStartsWith($registrar->getCacheKey() . ':tenant:', $acme);
     }
 
     public function testAChangeInOneTenantIsSeenThere(): void
@@ -284,6 +294,188 @@ class TenantTest extends TestCase
         $this->actingAs($admin)->getJson("acl/teams/{$globex->id}")->assertNotFound();
     }
 
+    public function testAUserRowThatNamesATenantIsRefusedAnOrgRoleInAnotherOne(): void
+    {
+        $this->seedTenants('acme', 'globex');
+
+        $user = PartitionedUser::create(['name' => 'Ann', 'email' => 'ann@example.com', 'password' => 'secret', 'tenant' => 'acme']);
+        $this->assertSame('acme', $user->tenantKey());
+
+        $acme = AclTeam::create(['name' => 'Acme team', 'tenant' => 'acme']);
+        $acme->syncTeamRoles(['viewer']);
+        $acme->addUser($user);
+
+        $globex = AclTeam::create(['name' => 'Globex team', 'tenant' => 'globex']);
+        $globex->syncTeamRoles(['viewer']);
+
+        $this->expectException(PermissionPartitionViolation::class);
+        $globex->addUser($user);
+    }
+
+    /**
+     * Run a request of the user through ResolveAcl with the session, naming a tenant in the header when given, and get the tenant it acts in.
+     */
+    protected function actsIn(User $user, mixed $session, ?string $header = null): int|string|null
+    {
+        $request = Request::create('/');
+        $request->setUserResolver(fn () => $user);
+        $request->setHypervelSession($session);
+        $header === null || $request->headers->set('X-Tenant', $header);
+
+        Tenant::set(null);
+        $this->app->make(ResolveAcl::class)->handle($request, fn (): Response => new Response);
+
+        return Tenant::id();
+    }
+
+    /**
+     * Make the user, whose home tenant is acme, a member of a team in each of the tenants.
+     *
+     * @return array{User, AclTeam, AclTeam}
+     */
+    protected function memberOfTwoTenants(): array
+    {
+        $this->seedTenants('acme', 'globex');
+
+        [$acme, $user] = $this->member('acme', ['manager']);
+        $globex = AclTeam::create(['name' => 'Globex', 'tenant' => 'globex']);
+        $globex->syncTeamRoles(['viewer']);
+        $globex->addUser($user);
+
+        return [$user, $acme, $globex];
+    }
+
+    public function testTheReachListsTheTenantsOfAUserAndTheOrgRolesOfTheCurrentOne(): void
+    {
+        [$user, $acme, $globex] = $this->memberOfTwoTenants();
+
+        $this->actingAs($user)->getJson('acl/reach')->assertOk()
+            ->assertJsonPath('data.tenants', ['acme', 'globex'])
+            ->assertJsonPath('data.switch', ['tenant' => true, 'workspace' => false])
+            ->assertJsonPath('data.current', ['tenant' => 'acme', 'workspace' => null, 'team' => $acme->id])
+            ->assertJsonCount(1, 'data.org_roles')
+            ->assertJsonPath('data.org_roles.0.team', ['id' => $acme->id, 'name' => 'acme team'])
+            ->assertJsonPath('data.org_roles.0.workspace', null)
+            ->assertJsonPath('data.workspaces', []);
+    }
+
+    public function testAUserSwitchesTenantAndTheSelectionLastsForTheSession(): void
+    {
+        [$user] = $this->memberOfTwoTenants();
+        $session = $this->app->make('session')->driver();
+
+        $this->assertSame('acme', $this->actsIn($user, $session));
+        $this->assertSame('globex', $this->actsIn($user, $session, 'globex'));
+        $this->assertSame('globex', $this->actsIn($user, $session));
+
+        $session->flush();
+
+        $this->assertSame('acme', $this->actsIn($user, $session));
+    }
+
+    public function testATenantWithoutAnOrgRoleIsRefusedAndTheSelectionStays(): void
+    {
+        [$user] = $this->memberOfTwoTenants();
+        $session = $this->app->make('session')->driver();
+
+        $this->actsIn($user, $session, 'globex');
+
+        try {
+            $this->actsIn($user, $session, 'initech');
+            $this->fail('A tenant without an org role was accepted.');
+        } catch (HttpException $e) {
+            $this->assertSame(403, $e->getStatusCode());
+        }
+
+        $this->assertSame('globex', $this->actsIn($user, $session));
+    }
+
+    public function testASelectionTheUserNoLongerHoldsIsForgotten(): void
+    {
+        [$user, , $globex] = $this->memberOfTwoTenants();
+        $session = $this->app->make('session')->driver();
+
+        $this->actsIn($user, $session, 'globex');
+        $globex->removeUser($user);
+
+        $this->assertSame('acme', $this->actsIn($user, $session));
+        $this->assertNull($session->get('acl:tenant'));
+    }
+
+    public function testAnEmptyHeaderForgetsTheSelection(): void
+    {
+        [$user] = $this->memberOfTwoTenants();
+        $session = $this->app->make('session')->driver();
+
+        $this->actsIn($user, $session, 'globex');
+
+        $this->assertSame('acme', $this->actsIn($user, $session, ''));
+        $this->assertNull($session->get('acl:tenant'));
+    }
+
+    public function testSwitchingTenantForgetsTheWorkspaceSelection(): void
+    {
+        [$user] = $this->memberOfTwoTenants();
+        $session = $this->app->make('session')->driver();
+        $session->put('acl:workspace', 'north');
+
+        // Naming the tenant the user already acts in keeps it.
+        $this->actsIn($user, $session, 'acme');
+        $this->assertSame('north', $session->get('acl:workspace'));
+
+        $this->actsIn($user, $session, 'globex');
+        $this->assertNull($session->get('acl:workspace'));
+    }
+
+    public function testAUserWithNoHomeTenantActsInTheOnlyTenantTheyHoldARoleIn(): void
+    {
+        $this->seedTenants('acme', 'globex');
+
+        $user = User::factory()->create();
+        $team = AclTeam::create(['name' => 'Ops', 'tenant' => 'acme']);
+        $team->syncTeamRoles(['manager']);
+        $team->addUser($user);
+
+        $session = $this->app->make('session')->driver();
+
+        $this->assertSame('acme', $this->actsIn($user, $session));
+
+        $globex = AclTeam::create(['name' => 'Globex', 'tenant' => 'globex']);
+        $globex->syncTeamRoles(['viewer']);
+        $globex->addUser($user);
+
+        try {
+            $this->actsIn($user, $session);
+            $this->fail('A tenant was chosen for a user who holds roles in two.');
+        } catch (HttpException $e) {
+            $this->assertSame(403, $e->getStatusCode());
+        }
+
+        $this->assertSame('globex', $this->actsIn($user, $session, 'globex'));
+    }
+
+    public function testTenantsOfRunsOneQueryWhicheverTenantIsCurrent(): void
+    {
+        [$user] = $this->memberOfTwoTenants();
+
+        $queries = 0;
+        DB::listen(function () use (&$queries): void {
+            ++$queries;
+        });
+
+        $answers = [
+            Tenant::run('acme', fn () => Teams::tenantsOf($user)),
+            Tenant::run('globex', fn () => Teams::tenantsOf($user)),
+            Teams::tenantsOf($user),
+        ];
+
+        $this->assertSame(3, $queries);
+
+        foreach ($answers as $answer) {
+            $this->assertEqualsCanonicalizing(['acme', 'globex'], $answer);
+        }
+    }
+
     public function testAUserModelWithoutHasTenantIsRefusedUnderTenants(): void
     {
         $user = new class extends Model {
@@ -301,10 +493,8 @@ class TenantTest extends TestCase
     {
         $this->seedTenants('acme');
 
+        // No home tenant, and no org role in any tenant: none can be told.
         $user = User::factory()->create();
-        $team = AclTeam::create(['name' => 'Ops', 'tenant' => 'acme']);
-        $team->syncTeamRoles(['manager']);
-        $team->addUser($user);
 
         $this->actingAs($user)->getJson('acl/teams')->assertForbidden()->assertJsonPath('message', 'The user has no tenant.');
         $this->assertFalse(Tenant::check());
@@ -325,7 +515,7 @@ class TenantTest extends TestCase
         $this->postJson('acl/teams', ['name' => 'Bad', 'inherit_id' => $foreign->id])->assertUnprocessable();
     }
 
-    public function testUpdatingATeamLooksUpTheCurrentTeamOnce(): void
+    public function testUpdatingATeamNeedsNoLookupOfTheCurrentTeam(): void
     {
         $this->seedTenants('acme');
 
@@ -344,8 +534,8 @@ class TenantTest extends TestCase
 
         $this->putJson("acl/teams/{$ops->id}", ['name' => 'Operations'])->assertOk()->assertJsonPath('data.tenant', 'acme');
 
-        // The form request reads it once to validate; the controller takes the tenant from the request.
-        $this->assertSame(1, $lookups);
+        // The form request and the controller take the tenant from the request, not from a team.
+        $this->assertSame(0, $lookups);
     }
 
     public function testTheSameCatalogCanBeSeededForEveryTenant(): void

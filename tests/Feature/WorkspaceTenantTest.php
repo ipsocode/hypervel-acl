@@ -4,23 +4,20 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Tests\Feature;
 
-use Hypervel\Contracts\Foundation\Application;
+use Hypervel\Database\Eloquent\ModelNotFoundException;
+use Hypervel\Support\Facades\DB;
+use Hypervel\Testbench\Attributes\WithConfig;
 use Ipsocode\Acl\Models\AclWorkspace;
 use Ipsocode\Acl\Tenant;
 use Ipsocode\Acl\Tests\WorkspaceTestCase;
 use Ipsocode\Acl\Workspaces\Reach;
 use LogicException;
 
+// The provider registers the partition before defineEnvironment() runs, so the tenant is set here, and the whole column group, which a partial value would replace.
+#[WithConfig('acl.tenant', true)]
+#[WithConfig('acl.column_names', ['teams_inherit_key' => 'inherit_id', 'tenant_foreign_key' => 'tenant'])]
 class WorkspaceTenantTest extends WorkspaceTestCase
 {
-    protected function defineEnvironment(Application $app): void
-    {
-        parent::defineEnvironment($app);
-
-        $app->get('config')->set('acl.tenant', true);
-        $app->get('config')->set('acl.column_names.tenant_foreign_key', 'tenant');
-    }
-
     public function testAWorkspaceOfAnotherTenantDoesNotExist(): void
     {
         $theirs = Tenant::run('other', fn () => AclWorkspace::create(['name' => 'Theirs']));
@@ -40,5 +37,39 @@ class WorkspaceTenantTest extends WorkspaceTestCase
         $this->expectException(LogicException::class);
 
         AclWorkspace::create(['name' => 'Shared']);
+    }
+
+    public function testWorkspacesBeneathOneAreFoundWithinItsTenantsTree(): void
+    {
+        $top = Tenant::run('acme', fn () => AclWorkspace::create(['name' => 'Top']));
+        $child = Tenant::run('acme', fn () => AclWorkspace::create(['name' => 'Child', 'parent_id' => $top->id]));
+
+        $beneath = Tenant::run('acme', fn () => $this->app->make(Reach::class)->beneath($top->id));
+        $other = Tenant::run('other', fn () => $this->app->make(Reach::class)->beneath($top->id));
+
+        $this->assertEqualsCanonicalizing([$top->id, $child->id], $beneath);
+        $this->assertSame([], $other);
+    }
+
+    public function testAWorkspaceCannotBeMovedBeneathAnotherTenantsWorkspace(): void
+    {
+        $ours = Tenant::run('acme', fn () => AclWorkspace::create(['name' => 'Ours']));
+        $theirs = Tenant::run('other', fn () => AclWorkspace::create(['name' => 'Theirs']));
+
+        $this->expectException(ModelNotFoundException::class);
+
+        Tenant::run('acme', fn () => $ours->update(['parent_id' => $theirs->id]));
+    }
+
+    public function testEachTenantsTreeIsCheckedOnItsOwn(): void
+    {
+        $top = Tenant::run('acme', fn () => AclWorkspace::create(['name' => 'Top']));
+        Tenant::run('acme', fn () => AclWorkspace::create(['name' => 'Child', 'parent_id' => $top->id]));
+        Tenant::run('other', fn () => AclWorkspace::create(['name' => 'Top']));
+
+        DB::table('acl_workspaces')->where('tenant', 'other')->update(['_rgt' => 99]);
+
+        $this->assertSame(0, AclWorkspace::scoped(['tenant' => 'acme'])->getTotalErrors());
+        $this->assertGreaterThan(0, AclWorkspace::scoped(['tenant' => 'other'])->getTotalErrors());
     }
 }

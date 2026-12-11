@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Tests\Feature;
 
+use Hypervel\Contracts\Foundation\Application;
 use Hypervel\Permission\Models\Permission;
 use Hypervel\Permission\Models\Role;
 use Ipsocode\Acl\Models\AclTeam;
@@ -12,6 +13,13 @@ use Workbench\Database\Seeders\AclSeeder;
 
 class SeederTest extends TestCase
 {
+    protected function defineEnvironment(Application $app): void
+    {
+        parent::defineEnvironment($app);
+
+        $app->get('config')->set('permission.teams', true);
+    }
+
     public function testSeedsIdempotentlyWithGlobalRoles(): void
     {
         (new AclSeeder)->run();

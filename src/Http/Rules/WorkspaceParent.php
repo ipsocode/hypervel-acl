@@ -6,10 +6,9 @@ namespace Ipsocode\Acl\Http\Rules;
 
 use Closure;
 use Hypervel\Contracts\Validation\ValidationRule;
-use Hypervel\Support\Facades\DB;
-use Ipsocode\Acl\Support\Teams;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Support\Workspaces;
-use Ipsocode\Acl\Workspace;
+use Ipsocode\Acl\Tenant;
 use Ipsocode\Acl\Workspaces\Reach;
 
 class WorkspaceParent implements ValidationRule
@@ -25,7 +24,7 @@ class WorkspaceParent implements ValidationRule
 
     /**
      * Validate that the parent is a workspace beneath the one the request acts in, and not the
-     * workspace being moved or one beneath it; only the home workspace may place one at the top.
+     * workspace being moved or one beneath it; only the root has none.
      */
     public function validate(string $attribute, mixed $value, Closure $fail): void
     {
@@ -36,20 +35,27 @@ class WorkspaceParent implements ValidationRule
         }
 
         if ($value === null || $value === '') {
-            if ((string) Workspace::id() !== (string) Workspace::HOME) {
-                $fail('Only an org role in the home workspace places a workspace at the top.');
+            // The tree has one root: a workspace may be the root only while there is none, or if it is.
+            if ($this->current === null ? Workspaces::scoped()->whereIsRoot()->exists() : ! Workspaces::scoped()->whereIsRoot()->whereKey($this->current)->exists()) {
+                $fail('A workspace needs a parent: the tree has one root.');
             }
 
             return;
         }
 
-        if (! $this->reach->within(Workspaces::query()->whereKey($value))->exists()) {
+        if ($this->current !== null && Workspaces::scoped()->whereIsRoot()->whereKey($this->current)->exists()) {
+            $fail('The root workspace cannot be moved.');
+
+            return;
+        }
+
+        if (! $this->reach->within()->whereKey($value)->exists()) {
             $fail('The parent workspace is not one the org role covers.');
 
             return;
         }
 
-        if ($this->current !== null && in_array((string) $value, array_map('strval', [$this->current, ...Workspaces::descendantKeys([$this->current])]), true)) {
+        if ($this->current !== null && $this->reach->keysBeneath($this->current)->whereKey($value)->exists()) {
             $fail('A workspace cannot be beneath itself or a workspace beneath it.');
 
             return;
@@ -66,15 +72,17 @@ class WorkspaceParent implements ValidationRule
      */
     protected function relatesOrgRoles(int|string $parent): bool
     {
-        $column = Workspaces::column();
-        $user = Teams::userPivotKey();
+        $orgs = app(OrgRoles::class);
 
         /** @var int|string $current */
         $current = $this->current;
 
-        return DB::table(Teams::ORGANIZATIONS_TABLE)
-            ->whereIn($column, [$current, ...Workspaces::descendantKeys([$current])])
-            ->whereIn($user, DB::table(Teams::ORGANIZATIONS_TABLE)->whereIn($column, Workspaces::ancestorKeys($parent))->select($user))
+        $user = $orgs->userColumn();
+        $workspace = $orgs->workspaceColumn();
+
+        return $orgs->rows(Tenant::id())
+            ->whereIn($workspace, $this->reach->keysBeneath($current))
+            ->whereIn($user, $orgs->rows(Tenant::id())->whereIn($workspace, $this->reach->keysAbove($parent))->select($user))
             ->exists();
     }
 }

@@ -4,16 +4,17 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Http\Controllers;
 
-use Hypervel\Database\Eloquent\Builder;
 use Hypervel\Database\Eloquent\Model;
 use Hypervel\Http\Request;
+use Hypervel\NestedSet\Eloquent\QueryBuilder;
 use Hypervel\Routing\Controller;
 use Ipsocode\Acl\Http\Requests\WorkspaceRequest;
+use Ipsocode\Acl\Http\Resources\ReachResource;
 use Ipsocode\Acl\Http\Resources\WorkspaceResource;
 use Ipsocode\Acl\Models\AclWorkspace;
 use Ipsocode\Acl\Support\Workspaces;
-use Ipsocode\Acl\Workspace;
 use Ipsocode\Acl\Workspaces\Reach;
+use Ipsocode\Acl\Workspaces\UserReach;
 use Symfony\Component\HttpFoundation\Response;
 
 class WorkspaceController extends Controller
@@ -27,14 +28,14 @@ class WorkspaceController extends Controller
         $query = $this->workspaces();
 
         if ($request->string('under')->isNotEmpty()) {
-            $query->whereKey(Workspaces::subtreeKeys($request->string('under')->toString()));
+            Workspaces::whereBeneath($query, $request->string('under')->toString(), '_under');
         }
 
         if ($request->query('kind') !== null) {
-            $query->where('kind', $request->query('kind'));
+            $query->where($query->qualifyColumn('kind'), $request->query('kind'));
         }
 
-        return WorkspaceResource::collection($query->orderBy('name')->get())->response();
+        return WorkspaceResource::collection($query->orderBy($query->qualifyColumn('name'))->get())->response();
     }
 
     public function store(WorkspaceRequest $request): Response
@@ -49,7 +50,7 @@ class WorkspaceController extends Controller
         /** @var AclWorkspace $workspace */
         $workspace = $this->workspaces()->findOrFail($aclWorkspace);
 
-        return (new WorkspaceResource($workspace))->additional(['ancestors' => $workspace->ancestorKeys()])->response();
+        return (new WorkspaceResource($workspace))->additional(['ancestors' => $this->reach->ancestorsOf($workspace->getKey())])->response();
     }
 
     public function update(WorkspaceRequest $request, int|string $aclWorkspace): Response
@@ -65,6 +66,7 @@ class WorkspaceController extends Controller
         /** @var AclWorkspace $workspace */
         $workspace = $this->workspaces()->findOrFail($aclWorkspace);
 
+        abort_if($workspace->isRoot(), 422, 'The root workspace cannot be deleted.');
         abort_if($workspace->children()->exists(), 409, 'The workspace has workspaces beneath it.');
 
         $workspace->delete();
@@ -72,18 +74,21 @@ class WorkspaceController extends Controller
         return response()->noContent();
     }
 
-    public function reach(): Response
+    public function reach(Request $request, UserReach $reach): Response
     {
-        return response()->json(['data' => $this->reach->beneath(Workspace::id())]);
+        /** @var Model $user */
+        $user = $request->user();
+
+        return (new ReachResource($reach->for($user)))->response();
     }
 
     /**
      * Get the workspaces of the tenant beneath the one the request acts in.
      *
-     * @return Builder<Model>
+     * @return QueryBuilder<Model>
      */
-    protected function workspaces(): Builder
+    protected function workspaces(): QueryBuilder
     {
-        return $this->reach->within(Workspaces::query());
+        return $this->reach->within();
     }
 }

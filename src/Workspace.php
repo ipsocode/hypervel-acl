@@ -6,27 +6,28 @@ namespace Ipsocode\Acl;
 
 use Closure;
 use Hypervel\Context\CoroutineContext;
+use Ipsocode\Acl\Support\Workspaces;
 
 /**
  * The workspace the current request or job acts in, kept in the coroutine's own context so it
  * never reaches a concurrent request. With acl.workspace on, it is the framework's permission
- * partition; without one set, the home workspace, which holds every team's own roles, is.
+ * partition; without one set, the root of the tenant's tree, or with flat workspaces the home workspace, which holds every team's own roles, is.
  */
 class Workspace
 {
     public const CONTEXT_KEY = '__acl.workspace';
 
     /**
-     * The partition of the global roles and of every team's own roles: the default workspace.
+     * The partition of the global roles and of every team's own roles, and the default workspace when workspaces have no tree.
      */
     public const HOME = 0;
 
     /**
-     * Get the current workspace, or the home workspace when none is set.
+     * Get the current workspace, or the root of the tree (the home workspace without one) when none is set.
      */
     public static function id(): int|string
     {
-        return CoroutineContext::get(self::CONTEXT_KEY) ?? self::HOME;
+        return CoroutineContext::get(self::CONTEXT_KEY) ?? Workspaces::topKey();
     }
 
     /**

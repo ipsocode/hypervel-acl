@@ -4,16 +4,33 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Support;
 
+use Closure;
+use Hypervel\Context\CoroutineContext;
 use Hypervel\Database\Eloquent\Builder;
 use Hypervel\Database\Eloquent\Model;
-use Hypervel\Database\Schema\Blueprint;
-use Hypervel\Database\Schema\ColumnDefinition;
+use Hypervel\Database\Query\JoinClause;
+use Hypervel\NestedSet\Eloquent\QueryBuilder;
+use Hypervel\Support\Facades\Cache;
+use Hypervel\Support\Facades\DB;
 use Ipsocode\Acl\Models\AclWorkspace;
+use Ipsocode\Acl\Tenant;
 use Ipsocode\Acl\Workspace;
-use RuntimeException;
 
 class Workspaces
 {
+    public const WRITING_CONTEXT_KEY = '__acl.workspace.writing';
+
+    public const ROOT_CONTEXT_KEY = '__acl.workspace.root';
+
+    public const ROOT_NAME = 'Home';
+
+    /**
+     * The table that attaches application models to workspaces.
+     */
+    public const MODEL_TABLE = 'acl_workspace_models';
+
+    public const MODEL_WORKSPACE = 'workspace_id';
+
     /**
      * Determine whether workspaces partition the permission tables.
      */
@@ -23,27 +40,11 @@ class Workspaces
     }
 
     /**
-     * Get the partition column of the permission tables.
-     *
-     * @throws RuntimeException when acl.workspace is on and acl.column_names.workspace_foreign_key names no column
-     */
-    public static function column(): string
-    {
-        Config::ensureWorkspaceEnabled();
-
-        $column = Config::workspaceColumn();
-
-        throw_if($column === null || $column === '', 'Error: workspace on config/acl.php not loaded. Run [php artisan config:clear] and try again.');
-
-        return $column;
-    }
-
-    /**
-     * Get the workspace model's column that holds the parent workspace: acl.column_names.workspace_parent.
+     * Get the workspace model's column that holds the parent workspace.
      */
     public static function parentColumn(): string
     {
-        return Config::workspaceParentColumn();
+        return 'parent_id';
     }
 
     /**
@@ -65,33 +66,6 @@ class Workspaces
     }
 
     /**
-     * Determine whether workspace keys are auto-incrementing ids: a flat workspace is a string.
-     */
-    public static function usesIdKeys(): bool
-    {
-        $model = static::model();
-
-        if ($model === null) {
-            return false;
-        }
-
-        // The package's workspace model takes its key type from the configuration, as HasConfiguredKey does.
-        return (static::usesPackageModel() ? KeyType::resolve() : KeyType::fromModel($model)) === KeyType::Id;
-    }
-
-    /**
-     * Add the partition column to a table, defaulting to the home workspace.
-     */
-    public static function addColumn(Blueprint $table): ColumnDefinition
-    {
-        $column = static::column();
-
-        return static::usesIdKeys()
-            ? $table->unsignedBigInteger($column)->default(Workspace::HOME)
-            : $table->string($column)->default((string) Workspace::HOME);
-    }
-
-    /**
      * Start a query on the workspace model.
      *
      * @return Builder<Model>
@@ -105,93 +79,117 @@ class Workspaces
     }
 
     /**
-     * Get the keys of the workspaces beneath the given ones, however far down, stopping at a cycle.
-     *
-     * @param list<int|string> $keys
-     * @return list<int|string>
+     * Determine whether workspaces are a tree of rows, whose root is the home of every org role.
      */
-    public static function descendantKeys(array $keys): array
+    public static function treed(): bool
     {
-        if (static::model() === null) {
-            return [];
+        return static::enabled() && static::model() !== null;
+    }
+
+    /**
+     * Get the key of the workspace that holds an org role given no workspace: the root of the
+     * current tenant's tree, or the home workspace when workspaces are flat or off.
+     *
+     * The root is looked up once per coroutine, by tenant, and created the first time a tenant needs it.
+     */
+    public static function topKey(): int|string
+    {
+        if (! static::treed()) {
+            return Workspace::HOME;
         }
 
-        $parent = static::parentColumn();
-        $seen = array_fill_keys(array_map('strval', $keys), true);
-        $queue = $keys;
-        $found = [];
+        $tenant = (string) Tenant::id();
 
-        while ($queue !== []) {
-            $query = static::query()->withoutGlobalScope(Teams::TENANT_SCOPE);
-            $next = [];
-            /** @var string $keyName */
-            $keyName = $query->getModel()->getKeyName();
+        /** @var array<string, int|string> $roots */
+        $roots = CoroutineContext::get(self::ROOT_CONTEXT_KEY, []);
 
-            foreach ($query->whereIn($parent, $queue)->pluck($keyName) as $key) {
-                if (! isset($seen[(string) $key])) {
-                    $seen[(string) $key] = true;
-                    $found[] = $key;
-                    $next[] = $key;
-                }
+        if (! isset($roots[$tenant])) {
+            $roots[$tenant] = static::root()->getKey();
+
+            CoroutineContext::set(self::ROOT_CONTEXT_KEY, $roots);
+        }
+
+        return $roots[$tenant];
+    }
+
+    /**
+     * Get the root of the current tenant's tree, creating it when the tenant has no workspace yet.
+     */
+    public static function root(): Model
+    {
+        $find = static fn (): ?Model => static::scoped()->whereIsRoot()->orderBy('_lft')->first();
+
+        return $find() ?? static::write(Tenant::id(), fn (): Model => $find() ?? static::query()->create(['name' => self::ROOT_NAME]));
+    }
+
+    /**
+     * Start a query on the current tenant's tree of the workspace model, which the nested set's lookups by key need.
+     *
+     * @return QueryBuilder<Model>
+     */
+    public static function scoped(): QueryBuilder
+    {
+        /** @var class-string<Model> $model */
+        $model = static::model();
+        $column = Teams::tenantColumn();
+
+        /** @var QueryBuilder<Model> $query */
+        $query = $model::scoped($column === null ? [] : [$column => Tenant::id()]); // @phpstan-ignore staticMethod.notFound (a workspace model uses HasNode)
+
+        return $query;
+    }
+
+    /**
+     * Limit a query on the workspace model to a workspace and the ones beneath it, joining the workspace to read its bounds.
+     *
+     * The nested set looks a key up in a query of its own; this keeps it to the one query. A key that is not in the tree matches nothing. Joining twice needs a different alias for each anchor.
+     *
+     * @template TModel of Model
+     *
+     * @param QueryBuilder<TModel> $query
+     * @return QueryBuilder<TModel>
+     */
+    public static function whereBeneath(QueryBuilder $query, int|string $key, string $anchor = '_anchor'): QueryBuilder
+    {
+        $model = $query->getModel();
+        $table = $model->getTable();
+        $tenant = Teams::tenantColumn();
+
+        return $query->select($table . '.*')->join($table . ' as ' . $anchor, function (JoinClause $join) use ($model, $table, $key, $tenant, $anchor): void {
+            $join->on($table . '._lft', '>=', $anchor . '._lft')
+                ->on($table . '._rgt', '<=', $anchor . '._rgt')
+                ->where($anchor . '.' . $model->getKeyName(), '=', $key);
+
+            if ($tenant !== null) {
+                $join->on($table . '.' . $tenant, '=', $anchor . '.' . $tenant);
             }
-
-            $queue = $next;
-        }
-
-        return $found;
+        });
     }
 
     /**
-     * Get the key of the given workspace and the keys of every workspace beneath it.
+     * Run a change of a tenant's tree in a transaction, one writer at a time per tenant.
      *
-     * @return list<int|string>
-     */
-    public static function subtreeKeys(int|string $key): array
-    {
-        return [$key, ...static::descendantKeys([$key])];
-    }
-
-    /**
-     * Get the keys of a workspace and of the workspaces above it, nearest first, stopping at a cycle.
+     * Run inside another change in the same coroutine, the callback just runs: the lock is not reentrant.
      *
-     * @return list<int|string>
+     * @template TReturn
+     *
+     * @param Closure(): TReturn $callback
+     * @return TReturn
      */
-    public static function ancestorKeys(int|string $key): array
+    public static function write(int|string|null $tenant, Closure $callback): mixed
     {
-        $chain = [$key];
-
-        if (static::model() === null) {
-            return $chain;
+        if (CoroutineContext::get(self::WRITING_CONTEXT_KEY) === true) {
+            return $callback();
         }
 
-        $parent = static::parentColumn();
-        $seen = [(string) $key => true];
+        return Cache::lock('acl:workspace-tree:' . ($tenant ?? ''), 10)->block(5, function () use ($callback): mixed {
+            CoroutineContext::set(self::WRITING_CONTEXT_KEY, true);
 
-        for ($above = static::parentOf($key, $parent); $above !== null && ! isset($seen[(string) $above]); $above = static::parentOf($above, $parent)) {
-            $seen[(string) $above] = true;
-            $chain[] = $above;
-        }
-
-        return $chain;
-    }
-
-    /**
-     * Get the keys of the home workspace and of every workspace of the model, which must be set.
-     *
-     * @return list<int|string>
-     */
-    public static function partitions(): array
-    {
-        $query = static::query();
-
-        /** @var string $keyName */
-        $keyName = $query->getModel()->getKeyName();
-
-        return [Workspace::HOME, ...array_values($query->pluck($keyName)->all())];
-    }
-
-    protected static function parentOf(int|string $key, string $parent): int|string|null
-    {
-        return static::query()->withoutGlobalScope(Teams::TENANT_SCOPE)->whereKey($key)->value($parent);
+            try {
+                return DB::transaction($callback);
+            } finally {
+                CoroutineContext::forget(self::WRITING_CONTEXT_KEY);
+            }
+        });
     }
 }

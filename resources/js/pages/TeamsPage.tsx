@@ -1,7 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import { useCollection } from '../hooks';
-import type { Errors, Role, Team } from '../types';
+import type { Errors, Member, Role, Team, Workspace } from '../types';
 import { Badge, Button, Card, Empty, Field, FormError, Input, Select, attempt, errorsOf, useAcl } from '../ui';
 
 export default function TeamsPage() {
@@ -170,17 +170,20 @@ function TeamEditor({ column, team, teams, roles, onSaved, onDeleted }: { column
 
 function Members({ team }: { team: Team }) {
     const { api, boot } = useAcl();
-    const [members, setMembers] = useState<Array<number | string>>([]);
+    const [members, setMembers] = useState<Member[]>([]);
     const [user, setUser] = useState('');
     const [workspace, setWorkspace] = useState('');
     const [errors, setErrors] = useState<Errors>({});
+    const [moving, setMoving] = useState<Member | null>(null);
+    const [target, setTarget] = useState('');
+    const [refusal, setRefusal] = useState('');
 
     const latest = useRef(0);
 
     // Only the latest answer sets the members, so a slow one for another team is dropped.
     const load = useCallback(async () => {
         const request = ++latest.current;
-        const data = (await api.get<{ data: Array<number | string> }>(`teams/${team.id}/users`)).data;
+        const data = (await api.get<{ data: Member[] }>(`teams/${team.id}/users`)).data;
 
         if (request === latest.current) {
             setMembers(data);
@@ -208,11 +211,36 @@ function Members({ team }: { team: Team }) {
         }
     }
 
-    async function remove(member: number | string) {
+    async function remove(member: Member) {
         await attempt(async () => {
-            await api.delete(`teams/${team.id}/users/${member}`, boot.workspaces && workspace !== '' ? { workspace } : undefined);
+            await api.delete(`teams/${team.id}/users/${member.user}`, member.workspace === null ? undefined : { workspace: String(member.workspace.id) });
             await load();
         });
+    }
+
+    function startMove(member: Member) {
+        setMoving(member);
+        setTarget('');
+        setRefusal('');
+    }
+
+    async function move(event: FormEvent) {
+        event.preventDefault();
+
+        if (moving === null || moving.workspace === null) {
+            return;
+        }
+
+        try {
+            const entry = (await api.patch<{ data: Member }>(`teams/${team.id}/users/${moving.user}`, { from: moving.workspace.id, to: target })).data;
+            const same = (member: Member) => member.user === moving.user && member.workspace?.id === moving.workspace?.id;
+
+            // Only the moved row changes: the rest of the list stays as it was.
+            setMembers((previous) => previous.map((member) => (same(member) ? entry : member)));
+            setMoving(null);
+        } catch (failure) {
+            setRefusal(Object.values(errorsOf(failure)).flat().join(' '));
+        }
     }
 
     return (
@@ -238,15 +266,57 @@ function Members({ team }: { team: Team }) {
             ) : (
                 <ul className="divide-y divide-slate-100 dark:divide-slate-800">
                     {members.map((member) => (
-                        <li key={member} className="flex items-center justify-between py-1.5 text-sm">
-                            <span className="font-mono text-xs">{member}</span>
-                            <Button variant="secondary" onClick={() => remove(member)}>
-                                Remove
-                            </Button>
+                        <li key={`${member.user}:${member.workspace?.id ?? ''}`} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-sm">
+                            <span>
+                                <span className="font-mono text-xs">{member.user}</span>
+                                {member.workspace && <span className="ml-2 text-xs text-slate-500">in {member.workspace.name ?? member.workspace.id}</span>}
+                            </span>
+                            <span className="flex items-center gap-2">
+                                {boot.workspaces && member.workspace !== null && (
+                                    <Button variant="secondary" onClick={() => startMove(member)}>
+                                        Move
+                                    </Button>
+                                )}
+                                <Button variant="secondary" onClick={() => remove(member)}>
+                                    Remove
+                                </Button>
+                            </span>
+                            {moving === member && (
+                                <form onSubmit={move} className="flex w-full flex-wrap items-center gap-2">
+                                    {boot.workspaceModel ? (
+                                        <Places value={target} onChange={setTarget} />
+                                    ) : (
+                                        <Input aria-label="Move to" value={target} onChange={(event) => setTarget(event.target.value)} placeholder="workspace id" required />
+                                    )}
+                                    <Button type="submit">Move member</Button>
+                                    <Button variant="secondary" onClick={() => setMoving(null)}>
+                                        Cancel
+                                    </Button>
+                                    {refusal !== '' && <span className="text-xs text-red-600">{refusal}</span>}
+                                </form>
+                            )}
                         </li>
                     ))}
                 </ul>
             )}
         </Card>
+    );
+}
+
+/**
+ * The workspaces within the reach of the request, to move a member to.
+ */
+function Places({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+    const places = useCollection<Workspace>('workspaces');
+
+    return (
+        <Select aria-label="Move to" value={value} onChange={(event) => onChange(event.target.value)} required>
+            <option value="">Move to…</option>
+            {(places.items ?? []).map((place) => (
+                <option key={place.id} value={String(place.id)}>
+                    {place.name}
+                </option>
+            ))}
+        </Select>
     );
 }

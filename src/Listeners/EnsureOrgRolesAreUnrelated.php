@@ -4,17 +4,16 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Listeners;
 
-use Hypervel\Support\Facades\DB;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Events\OrgRoleAdding;
 use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Support\Teams;
-use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Workspace;
 use Ipsocode\Acl\Workspaces\Reach;
 
 class EnsureOrgRolesAreUnrelated
 {
-    public function __construct(protected Reach $reach)
+    public function __construct(protected Reach $reach, protected OrgRoles $orgs)
     {
     }
 
@@ -26,27 +25,23 @@ class EnsureOrgRolesAreUnrelated
      */
     public function handle(OrgRoleAdding $event): void
     {
-        $tenant = Teams::tenantColumn();
-
-        $held = DB::table(Teams::ORGANIZATIONS_TABLE)
-            ->where(Teams::userPivotKey(), $event->user->getKey())
-            ->when($tenant, fn ($query, string $column) => $query->where($column, $event->team->tenant()))
+        $held = $this->orgs->forUser($event->user, $event->team->tenant())
             // The same team in the same workspace is added again, not a second org role.
             ->whereNot(fn ($query) => $query
-                ->where(Teams::teamPivotKey(), $event->team->getKey())
-                ->where(Workspaces::column(), $event->workspace))
-            ->pluck(Workspaces::column())
-            ->map(fn (int|string $workspace): string => (string) $workspace)
-            ->all();
+                ->where($this->orgs->roleName(), Teams::roleName($event->team))
+                ->where($this->orgs->workspaceColumn(), $event->workspace));
 
-        $related = [
-            (string) Workspace::HOME,
-            ...array_map('strval', $this->reach->ancestorsOf($event->workspace)),
-            ...array_map('strval', Workspaces::descendantKeys([$event->workspace])),
-        ];
-
-        if ((string) $event->workspace === (string) Workspace::HOME ? $held !== [] : array_intersect($held, $related) !== []) {
-            throw new UserAlreadyInTeam('A user cannot hold org roles in workspaces that reference each other.');
+        // A moved org role leaves its old workspace, so that one is not compared.
+        if ($event->from !== null) {
+            $held->whereNot(fn ($query) => $query
+                ->where($this->orgs->roleName(), Teams::roleName($event->team))
+                ->where($this->orgs->workspaceColumn(), $event->from));
         }
+
+        if ((string) $event->workspace !== (string) Workspace::HOME) {
+            $this->reach->whereRelated($held, $this->orgs->workspaceColumn(), $event->workspace);
+        }
+
+        throw_if($held->exists(), UserAlreadyInTeam::class, 'A user cannot hold org roles in workspaces that reference each other.');
     }
 }

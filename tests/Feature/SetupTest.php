@@ -42,7 +42,7 @@ class SetupTest extends TestCase
             $this->artisan('acl:setup')->expectsConfirmation('Proceed with the migration creation?', 'yes')->assertExitCode(0);
 
             $created = array_map('basename', array_diff(glob(database_path('migrations/*')), $before, [$existing]));
-            $this->assertCount(1, $created);
+            $this->assertCount(2, $created);
             $this->assertStringStartsWith('2099_01_01_000001_', array_values($created)[0]);
         } finally {
             array_map('unlink', array_diff(glob(database_path('migrations/*')), $before));
@@ -71,13 +71,14 @@ class SetupTest extends TestCase
 
             $created = implode(' ', array_map('basename', array_diff(glob(database_path('migrations/*')), $before)));
             $this->assertStringContainsString('_add_team_inheritance.php', $created);
+            $this->assertStringContainsString('_create_acl_team_role_table.php', $created);
             $this->assertStringContainsString('_add_tenant_column.php', $created);
-            $this->assertStringContainsString('_lead_tenant_unique_keys.php', $created);
+            $this->assertStringContainsString('_add_tenant_partition.php', $created);
             $this->assertStringNotContainsString('_create_acl_teams_table.php', $created);
 
             // Everything exists now: the stubs are skipped and nothing is created again.
             $this->artisan('acl:setup')->expectsOutputToContain('already exist and are skipped')->assertExitCode(0);
-            $this->assertCount(4, array_diff(glob(database_path('migrations/*')), $before));
+            $this->assertCount(5, array_diff(glob(database_path('migrations/*')), $before));
         } finally {
             array_map('unlink', array_diff(glob(database_path('migrations/*')), $before));
         }
@@ -93,7 +94,8 @@ class SetupTest extends TestCase
 
             $created = implode(' ', array_map('basename', array_diff(glob(database_path('migrations/*')), $before)));
             $this->assertStringNotContainsString('_add_team_inheritance.php', $created);
-            $this->assertStringContainsString('_add_tenant_column.php', $created);
+            $this->assertStringNotContainsString('_add_tenant_column.php', $created);
+            $this->assertStringContainsString('_add_tenant_partition.php', $created);
         } finally {
             array_map('unlink', array_diff(glob(database_path('migrations/*')), $before));
         }
@@ -101,6 +103,7 @@ class SetupTest extends TestCase
 
     public function testSetupAsksForTeamColumnsOnExistingPermissionTables(): void
     {
+        config(['acl.workspace' => true, 'permission.teams' => true]);
         $this->app->make(PermissionRegistrar::class)->teamsKey = 'missing_team_id';
 
         $this->artisan('acl:setup')->expectsOutputToContain('permission:setup-teams')->assertExitCode(1);
@@ -108,7 +111,7 @@ class SetupTest extends TestCase
 
     public function testSetupFailsWithAnActionableMessageWhenThePermissionPackageIsNotActive(): void
     {
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
         $this->artisan('acl:setup')
             ->expectsOutputToContain('set permission.teams to true, then run php artisan permission:setup-teams')
             ->expectsConfirmation('Publish the permission config now?', 'no')
@@ -158,7 +161,7 @@ class SetupTest extends TestCase
 
             $this->artisan('acl:setup', ['--force' => true])->assertExitCode(0);
             $this->assertStringNotContainsString('// edited', file_get_contents($generated[0]));
-            $this->assertCount(2, array_diff(glob(database_path('migrations/*')), $before));
+            $this->assertCount(3, array_diff(glob(database_path('migrations/*')), $before));
         } finally {
             array_map('unlink', array_diff(glob(database_path('migrations/*')), $before));
         }
@@ -239,7 +242,7 @@ class SetupTest extends TestCase
 
     public function testSetupPublishesThePermissionConfigAndTurnsOnItsTeams(): void
     {
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
         $path = config_path('permission.php');
 
         try {
@@ -279,7 +282,7 @@ class SetupTest extends TestCase
 
     public function testSetupNeverOffersThePermissionSetupUnderPretendOrNoInteraction(): void
     {
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
 
         $this->artisan('acl:setup', ['--pretend' => true])->expectsOutputToContain('permission:setup-teams')->assertExitCode(1);
         $this->artisan('acl:setup', ['--no-interaction' => true])->expectsOutputToContain('permission:setup-teams')->assertExitCode(1);

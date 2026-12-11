@@ -6,12 +6,10 @@ namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Contracts\Foundation\Application;
 use Hypervel\Http\Request;
-use Hypervel\Support\Facades\DB;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Http\Middleware\ResolveAcl;
 use Ipsocode\Acl\Models\AclTeam;
-use Ipsocode\Acl\Support\Teams;
-use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tests\WorkspaceTestCase;
 use Ipsocode\Acl\Workspace;
 use Ipsocode\Acl\Workspaces\Reach;
@@ -28,11 +26,12 @@ class FlatWorkspaceTest extends WorkspaceTestCase
         $app->get('config')->set('acl.models.workspace', null);
     }
 
-    public function testFlatWorkspacesAreStringPartitionsTheApplicationIdentifies(): void
+    public function testFlatWorkspacesAreKeysTheApplicationIdentifies(): void
     {
-        $this->assertFalse(Workspaces::usesIdKeys());
-        $this->assertSame(['berlin'], Workspaces::ancestorKeys('berlin'));
-        $this->assertSame([], Workspaces::descendantKeys(['berlin']));
+        $reach = $this->app->make(Reach::class);
+
+        $this->assertSame(['berlin'], $reach->ancestorsOf('berlin'));
+        $this->assertSame(['berlin'], $reach->beneath('berlin'));
     }
 
     public function testAnOrgRoleCoversOnlyItsOwnWorkspace(): void
@@ -53,11 +52,26 @@ class FlatWorkspaceTest extends WorkspaceTestCase
         $ops->addUser($user, 'berlin');
         $sales->addUser($user, 'paris');
 
-        $this->assertSame(2, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertSame(2, $this->orgRoles($user)->count());
 
         $this->expectException(UserAlreadyInTeam::class);
 
         $sales->addUser($user, 'berlin');
+    }
+
+    public function testTheOrgRolesBeneathAFlatWorkspaceAreThoseHeldInIt(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $orgs = $this->app->make(OrgRoles::class);
+
+        $ops->addUser(User::factory()->create(), 'berlin');
+        $ops->addUser(User::factory()->create(), 'paris');
+
+        $berlin = $this->app->make(Reach::class)->whereBeneath($orgs->forTeam($ops), $orgs->workspaceColumn(), 'berlin');
+
+        $this->assertSame(1, $berlin->count());
+        $this->assertSame(2, $this->app->make(Reach::class)->whereBeneath($orgs->forTeam($ops), $orgs->workspaceColumn(), Workspace::HOME)->count());
+        $this->assertTrue($this->app->make(Reach::class)->exists('berlin'));
     }
 
     public function testRolesApplyInTheWorkspaceTheRequestNames(): void
@@ -65,9 +79,7 @@ class FlatWorkspaceTest extends WorkspaceTestCase
         $ops = AclTeam::create(['name' => 'Ops']);
         $user = User::factory()->create();
 
-        foreach ([Workspace::HOME, 'berlin', 'paris'] as $workspace) {
-            Workspace::run($workspace, fn () => (new AclSeeder)->run());
-        }
+        (new AclSeeder)->run();
 
         $ops->syncTeamRoles(['editor']);
         $ops->addUser($user);
@@ -79,9 +91,26 @@ class FlatWorkspaceTest extends WorkspaceTestCase
 
         $this->app->make(ResolveAcl::class)->handle($request, fn () => new Response);
 
+        // The org role is held at home, which covers berlin: the request acts in berlin with the home org role.
         $this->assertSame('berlin', Workspace::id());
-        $this->assertSame(1, DB::table('model_has_roles')->where('model_type', $user->getMorphClass())->where('workspace_id', 'berlin')->count());
-        $this->assertSame(0, DB::table('model_has_roles')->where('model_type', $user->getMorphClass())->where('workspace_id', 'paris')->count());
+        $this->assertSame(Workspace::HOME, getPermissionsTeamId());
+        $this->assertTrue(User::find($user->id)->can('articles.edit'));
+        $this->assertSame(1, $this->orgRoles($user)->where('model_has_roles.team_id', Workspace::HOME)->count());
+    }
+
+    public function testTheReachOfFlatWorkspacesIsTheKeysOfTheOrgRoles(): void
+    {
+        (new AclSeeder)->run();
+
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $ops->syncTeamRoles(['manager']);
+        $user = User::factory()->create();
+        $ops->addUser($user, 'berlin');
+
+        $this->actingAs($user)->withHeader('X-Workspace', 'berlin')->getJson('acl/reach')->assertOk()
+            ->assertJsonPath('data.workspaces', [['id' => 'berlin', 'name' => null, 'kind' => null, 'parent_id' => null, 'depth' => 0, 'org_role_workspace_id' => 'berlin']])
+            ->assertJsonPath('data.current.workspace', 'berlin')
+            ->assertJsonPath('data.switch.workspace', false);
     }
 
     public function testOnlyTheReachRouteExists(): void

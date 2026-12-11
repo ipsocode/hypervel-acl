@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Http\Request;
+use Hypervel\Permission\Models\Role;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\DB;
 use Hypervel\Support\Facades\Schema;
@@ -70,19 +71,22 @@ class WorkspaceTest extends WorkspaceTestCase
      */
     protected function rows(User $user, AclWorkspace|int ...$workspaces): int
     {
-        return DB::table('model_has_roles')
-            ->where('model_type', $user->getMorphClass())
-            ->whereIn('workspace_id', array_map(fn (AclWorkspace|int $workspace) => $workspace instanceof AclWorkspace ? $workspace->id : $workspace, $workspaces))
+        return $this->orgRoles($user)
+            ->whereIn('model_has_roles.team_id', array_map(fn (AclWorkspace|int $workspace) => $workspace instanceof AclWorkspace ? $workspace->id : $workspace, $workspaces))
             ->count();
     }
 
     /**
-     * Check a permission as the user in a workspace, as the team.
+     * Check a permission as the user acting in a workspace, with the org role that covers it.
      */
-    protected function canIn(User $user, AclTeam $team, AclWorkspace|int $workspace, string $permission): bool
+    protected function canIn(User $user, AclWorkspace|int $workspace, string $permission): bool
     {
-        return Workspace::run($workspace instanceof AclWorkspace ? $workspace->id : $workspace, function () use ($user, $team, $permission): bool {
-            $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($team);
+        $key = $workspace instanceof AclWorkspace ? $workspace->id : $workspace;
+        $reach = $this->app->make(Reach::class);
+        $held = $this->orgRoles($user)->pluck('model_has_roles.team_id')->first(fn (int|string $held): bool => $reach->covers($held, $key));
+
+        return Workspace::run($key, function () use ($user, $held, $key, $permission): bool {
+            $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($held ?? $key);
 
             return User::find($user->id)->can($permission);
         });
@@ -102,17 +106,6 @@ class WorkspaceTest extends WorkspaceTestCase
         $ops->addUser($user, $this->north->id);
 
         return [$ops, $user];
-    }
-
-    public function testTheWorkspaceIsAPartitionOfTheFramework(): void
-    {
-        $registrar = $this->app->make(PermissionRegistrar::class);
-
-        $this->assertSame('workspace_id', $registrar->resolvePartition()->column);
-        $this->assertSame(Workspace::HOME, $registrar->resolvePartition()->value);
-
-        Workspace::run($this->north->id, fn () => $this->assertSame($this->north->id, $registrar->resolvePartition()->value));
-        $this->assertSame(Workspace::HOME, Workspace::id());
     }
 
     public function testWorkspacesAreIsolatedBetweenCoroutines(): void
@@ -136,42 +129,54 @@ class WorkspaceTest extends WorkspaceTestCase
         $this->assertSame($this->south->id, $south);
 
         Workspace::set('');
-        $this->assertSame(Workspace::HOME, Workspace::id());
+        $this->assertSame($this->corporate->id, Workspace::id());
     }
 
-    public function testTheSeederCreatesTheRolesInEveryPartition(): void
+    public function testTheSeederCreatesTheRolesOnceWhateverTheNumberOfWorkspaces(): void
     {
-        foreach ([Workspace::HOME, $this->corporate->id, $this->branchB->id] as $workspace) {
-            $this->assertTrue(Workspace::run($workspace, fn () => \Ipsocode\Acl\Models\Role::query()->where('name', 'editor')->exists()), (string) $workspace);
-        }
-
-        $this->assertSame(6, DB::table('roles')->where('name', 'editor')->count());
+        $this->assertSame(1, DB::table('roles')->where('name', 'editor')->count());
+        $this->assertSame(0, DB::table('roles')->where('name', 'editor')->whereNotNull('team_id')->count());
     }
 
-    public function testEachWorkspaceAndTenantHasItsOwnCacheKey(): void
+    public function testAWorkspaceHasNoCacheKeyOfItsOwn(): void
     {
         $registrar = $this->app->make(PermissionRegistrar::class);
 
         $home = $registrar->getCacheKey();
         $north = Workspace::run($this->north->id, fn () => $registrar->getCacheKey());
-        $tenant = Tenant::run('acme', fn () => Workspace::run($this->north->id, fn () => $registrar->getCacheKey()));
 
-        $this->assertCount(3, array_unique([$home, $north, $tenant]));
-        $this->assertStringContainsString(':tenant:', $tenant);
+        // A workspace is the framework's team, not a partition: it has no cache of its own.
+        $this->assertSame($home, $north);
     }
 
     public function testTheTreeAnswersAncestorsAndDescendants(): void
     {
-        $this->assertSame([$this->branchA->id, $this->north->id, $this->corporate->id], $this->branchA->ancestorKeys());
-        $this->assertEqualsCanonicalizing([$this->north->id, $this->branchA->id, $this->branchB->id, $this->south->id], $this->corporate->descendantKeys());
-        $this->assertSame($this->north->id, $this->branchA->parent->id);
-        $this->assertCount(2, $this->north->children);
-        $this->assertEqualsCanonicalizing([$this->north->id, $this->branchA->id, $this->branchB->id], AclWorkspace::under($this->north->id)->pluck('id')->all());
+        $reach = $this->app->make(Reach::class);
 
-        // A cycle written around the model ends the walk.
-        DB::table('acl_workspaces')->where('id', $this->corporate->id)->update(['parent_id' => $this->branchA->id]);
-        $this->assertCount(3, $this->branchA->ancestorKeys());
-        $this->assertCount(4, $this->corporate->descendantKeys());
+        $this->assertSame([$this->branchA->id, $this->north->id, $this->corporate->id], $reach->ancestorsOf($this->branchA->id));
+        $this->assertEqualsCanonicalizing([$this->corporate->id, $this->north->id, $this->branchA->id, $this->branchB->id, $this->south->id], $reach->beneath($this->corporate->id));
+        $this->assertSame($this->north->id, $this->branchA->parent->id);
+        $this->assertSame(2, $this->north->children()->count());
+        $this->assertEqualsCanonicalizing([$this->north->id, $this->branchA->id, $this->branchB->id], AclWorkspace::under($this->north->id)->pluck('id')->all());
+    }
+
+    public function testTheCoveringOrgRoleIsFoundWithOneQueryAndNoCacheRead(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $ops->syncTeamRoles(['editor']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->north->id);
+
+        $queries = [];
+        DB::listen(function ($query) use (&$queries): void {
+            $queries[] = $query->sql;
+        });
+
+        $this->requestIn($user, $this->branchA->id);
+
+        $this->assertSame([], array_filter($queries, fn (string $sql): bool => str_contains($sql, 'from "cache"')));
+        $this->assertCount(1, array_filter($queries, fn (string $sql): bool => str_contains($sql, 'model_has_roles')));
+        $this->assertSame($this->north->id, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
     }
 
     public function testAnOrgRoleAppliesInItsWorkspaceAndBeneath(): void
@@ -179,75 +184,55 @@ class WorkspaceTest extends WorkspaceTestCase
         $reach = $this->app->make(Reach::class);
 
         $this->assertEqualsCanonicalizing([$this->north->id, $this->branchA->id, $this->branchB->id], $reach->beneath($this->north->id));
-        $this->assertCount(6, $reach->beneath(Workspace::HOME));
+        $this->assertCount(5, $reach->beneath($this->corporate->id));
         $this->assertTrue($reach->covers($this->north->id, $this->branchA->id));
         $this->assertTrue($reach->covers($this->north->id, $this->north->id));
-        $this->assertTrue($reach->covers(Workspace::HOME, $this->south->id));
+        $this->assertTrue($reach->covers($this->corporate->id, $this->south->id));
         $this->assertFalse($reach->covers($this->north->id, $this->south->id));
         $this->assertFalse($reach->covers($this->branchA->id, $this->north->id));
     }
 
-    public function testAnOrgRolesRolesApplyInItsReachOnly(): void
+    public function testAnOrgRoleAppliesInItsReachWithoutAnyWrite(): void
     {
-        [$ops, $user] = $this->ops();
+        [, $user] = $this->ops();
 
-        // Given in North when it was added; Branch A is rebuilt lazily.
+        // One assignment, in North: Branch A is beneath it and needs no row.
         $this->assertSame(1, $this->rows($user, $this->north));
-        $this->assertTrue($this->canIn($user, $ops, $this->north, 'articles.edit'));
-        $this->assertFalse($this->canIn($user, $ops, $this->branchA, 'articles.edit'));
+        $this->assertTrue($this->canIn($user, $this->north, 'articles.edit'));
+        $this->assertTrue($this->canIn($user, $this->branchA, 'articles.edit'));
+        $this->assertFalse($this->canIn($user, $this->south, 'articles.edit'));
 
         $this->requestIn($user, $this->branchA->id);
 
-        $this->assertTrue($this->canIn($user, $ops, $this->branchA, 'articles.edit'));
-        $this->assertSame(1, $this->rows($user, $this->branchA));
-        $this->assertFalse($this->canIn($user, $ops, $this->south, 'articles.edit'));
+        $this->assertSame(0, $this->rows($user, $this->branchA));
+        $this->assertSame(1, $this->orgRoles($user)->count());
     }
 
-    public function testASecondRequestInASyncedWorkspaceRebuildsNothing(): void
+    public function testAnUnrelatedOrgRoleGivesNoPermissionsInAnotherWorkspace(): void
     {
-        [$ops, $user] = $this->ops();
-        $key = "{$ops->id}:{$this->north->id}";
+        [, $user] = $this->ops();
+        $sales = AclTeam::create(['name' => 'Sales']);
+        $sales->syncTeamRoles(['viewer']);
+        $sales->addUser($user, $this->south->id);
 
-        $this->requestIn($user, $this->north->id);
-        $synced = session(ResolveAcl::SESSION_KEY);
-        $this->requestIn($user, $this->north->id);
-
-        $this->assertSame($synced, session(ResolveAcl::SESSION_KEY));
-        $this->assertSame([$key], array_keys($synced['at']));
-
-        $this->requestIn($user, $this->branchA->id);
-        $this->assertSame([$key, "{$ops->id}:{$this->branchA->id}"], array_keys(session(ResolveAcl::SESSION_KEY)['at']));
+        $this->assertTrue($this->canIn($user, $this->branchA, 'articles.edit'));
+        $this->assertFalse($this->canIn($user, $this->branchA, 'articles.view'));
+        $this->assertTrue($this->canIn($user, $this->south, 'articles.view'));
+        $this->assertFalse($this->canIn($user, $this->south, 'articles.edit'));
     }
 
-    public function testASessionSyncedBeforeTheTimesWerePerWorkspaceIsRebuilt(): void
+    public function testATeamChangeWritesNoRowAndReachesEveryWorkspaceAtOnce(): void
     {
         [$ops, $user] = $this->ops();
 
-        session([ResolveAcl::SESSION_KEY => ['at' => '2026-01-01 00:00:00']]);
-
-        $this->requestIn($user, $this->north->id);
-
-        $this->assertSame(["{$ops->id}:{$this->north->id}"], array_keys(session(ResolveAcl::SESSION_KEY)['at']));
-    }
-
-    public function testATeamChangeMakesEveryWorkspaceStale(): void
-    {
-        [$ops, $user] = $this->ops();
-        $key = "{$ops->id}:{$this->north->id}";
-
-        $this->requestIn($user, $this->north->id);
-        $this->requestIn($user, $this->branchA->id);
-        $this->assertSame(2, $this->rows($user, $this->north, $this->branchA));
+        $before = DB::table('model_has_roles')->get()->all();
 
         $ops->syncTeamRoles(['viewer']);
 
-        // The members' rows are gone from every partition at once.
-        $this->assertSame(0, $this->rows($user, Workspace::HOME, $this->north, $this->branchA));
-
-        $before = session(ResolveAcl::SESSION_KEY)['at'];
-        $this->requestIn($user, $this->north->id);
-        $this->assertNotSame($before[$key], session(ResolveAcl::SESSION_KEY)['at'][$key]);
-        $this->assertSame(1, $this->rows($user, $this->north));
+        $this->assertEquals($before, DB::table('model_has_roles')->get()->all());
+        $this->assertTrue($this->canIn($user, $this->north, 'articles.view'));
+        $this->assertTrue($this->canIn($user, $this->branchA, 'articles.view'));
+        $this->assertFalse($this->canIn($user, $this->branchA, 'articles.edit'));
     }
 
     public function testAWorkspaceNoOrgRoleCoversIsRefused(): void
@@ -275,14 +260,14 @@ class WorkspaceTest extends WorkspaceTestCase
         $this->assertEquals($this->north->id, Workspace::id());
     }
 
-    public function testAHomeOrgRoleCoversEveryWorkspaceAndIsTheDefault(): void
+    public function testARootOrgRoleCoversEveryWorkspaceAndIsTheDefault(): void
     {
         $ops = AclTeam::create(['name' => 'Ops']);
         $user = User::factory()->create();
         $ops->addUser($user);
 
         $this->requestIn($user, null);
-        $this->assertEquals(Workspace::HOME, Workspace::id());
+        $this->assertEquals($this->corporate->id, Workspace::id());
 
         $this->requestIn($user, $this->branchB->id);
         $this->assertEquals($this->branchB->id, Workspace::id());
@@ -294,15 +279,16 @@ class WorkspaceTest extends WorkspaceTestCase
         $sales = AclTeam::create(['name' => 'Sales']);
         $sales->addUser($user, $this->south->id);
 
+        // The permissions team is the workspace the covering org role is held in.
         $this->requestIn($user, $this->south->id);
-        $this->assertSame($sales->id, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
+        $this->assertEquals($this->south->id, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
 
         $this->requestIn($user, $this->branchA->id);
-        $this->assertSame($ops->id, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
+        $this->assertEquals($this->north->id, $this->app->make(PermissionRegistrar::class)->getPermissionsTeamId());
 
-        // Neither org role covers the home workspace.
+        // Neither org role covers the root.
         $this->expectExceptionMessage('No org role of the user covers the workspace.');
-        $this->requestIn($user, Workspace::HOME);
+        $this->requestIn($user, $this->corporate->id);
     }
 
     public function testTheSelectedWorkspaceIsKeptInTheSession(): void
@@ -347,13 +333,13 @@ class WorkspaceTest extends WorkspaceTestCase
             }
         }
 
-        $this->assertSame(1, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertSame(1, $this->orgRoles($user)->count());
 
         // A sibling chain is fine, and so is adding the same org role again.
         $sales->addUser($user, $this->south->id);
         $sales->addUser($user, $this->south->id);
 
-        $this->assertSame(2, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertSame(2, $this->orgRoles($user)->count());
     }
 
     public function testAHomeOrgRoleExcludesEveryOtherOne(): void
@@ -367,66 +353,61 @@ class WorkspaceTest extends WorkspaceTestCase
         AclTeam::create(['name' => 'Sales'])->addUser($user);
     }
 
-    public function testRemovingAnOrgRoleDeletesItsRolesInEveryWorkspace(): void
+    public function testRemovingAnOrgRoleDeletesItsRows(): void
     {
         [$ops, $user] = $this->ops();
 
-        foreach ([$this->branchA, $this->branchB] as $workspace) {
-            $this->requestIn($user, $workspace->id);
-        }
-
-        $this->assertSame(3, $this->rows($user, $this->north, $this->branchA, $this->branchB));
+        $this->assertSame(1, $this->rows($user, $this->north));
 
         $ops->removeUser($user, $this->north->id);
 
-        $this->assertSame(0, $this->rows($user, Workspace::HOME, $this->north, $this->branchA, $this->branchB));
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->count());
+        $this->assertSame(0, $this->orgRoles($user)->count());
+        $this->assertSame([], $ops->memberKeys());
     }
 
-    public function testRemovingOneOfATeamsOrgRolesRebuildsTheOthers(): void
+    public function testRemovingOneOfATeamsOrgRolesKeepsTheOthers(): void
     {
         [$ops, $user] = $this->ops();
         $ops->addUser($user, $this->south->id);
 
-        $this->requestIn($user, $this->south->id);
+        $this->assertSame(2, $this->orgRoles($user)->count());
+
+        $ops->removeUser($user, [$this->north->id]);
+
+        $this->assertSame(0, $this->rows($user, $this->north));
         $this->assertSame(1, $this->rows($user, $this->south));
+        $this->assertTrue($this->canIn($user, $this->south, 'articles.edit'));
 
-        $ops->removeUser($user, $this->north->id);
-
-        $this->assertSame(0, $this->rows($user, $this->north, $this->south));
-
-        $this->requestIn($user, $this->south->id);
-        $this->assertSame(1, $this->rows($user, $this->south));
+        $ops->removeUser($user);
+        $this->assertSame(0, $this->orgRoles($user)->count());
     }
 
     public function testDeletingATeamReleasesItsMembersInEveryWorkspace(): void
     {
         [$ops, $user] = $this->ops();
 
-        $this->requestIn($user, $this->branchA->id);
-
         $ops->delete();
 
         $this->assertSame(0, $this->rows($user, Workspace::HOME, $this->north, $this->branchA));
     }
 
-    public function testMovingAWorkspaceMarksTheTeamsThatHoldAnOrgRoleAroundIt(): void
+    public function testMovingAWorkspaceChangesWhatAnOrgRoleCoversWithNoWrite(): void
     {
         [, $user] = $this->ops();
         $reach = $this->app->make(Reach::class);
 
-        $this->requestIn($user, $this->branchA->id);
         $this->assertTrue($reach->covers($this->north->id, $this->branchA->id));
+        $this->assertTrue($this->canIn($user, $this->branchA, 'articles.edit'));
 
         $this->branchA->update(['parent_id' => $this->south->id]);
 
         $this->assertFalse($reach->covers($this->north->id, $this->branchA->id));
-        $this->assertSame(0, $this->rows($user, $this->branchA, $this->north));
+        $this->assertFalse($this->canIn($user, $this->branchA, 'articles.edit'));
+        $this->assertSame(1, $this->rows($user, $this->north));
 
         // Renaming moves nothing.
-        $this->requestIn($user, $this->branchB->id);
         $this->branchB->update(['name' => 'Branch C']);
-        $this->assertSame(1, $this->rows($user, $this->branchB));
+        $this->assertTrue($reach->covers($this->north->id, $this->branchB->id));
     }
 
     public function testMovingAWorkspaceDoesNotRunMoreWritesForMoreTeams(): void
@@ -440,7 +421,8 @@ class WorkspaceTest extends WorkspaceTestCase
 
             $writes = 0;
             DB::listen(function ($query) use (&$writes): void {
-                $writes += preg_match('/^(insert|delete|update|savepoint|begin)/i', $query->sql);
+                // The tree lock is a row of the database cache store, not a write the move makes for its teams.
+                $writes += str_contains($query->sql, 'cache_locks') ? 0 : preg_match('/^(insert|delete|update|savepoint|begin)/i', $query->sql);
             });
 
             $this->branchB->update(['parent_id' => $this->south->id]);
@@ -467,14 +449,11 @@ class WorkspaceTest extends WorkspaceTestCase
         $this->assertSame(0, $writes);
     }
 
-    public function testAddingAUserInACachedWorkspaceRunsNoAncestorQuery(): void
+    public function testAddingAUserReadsTheTreeInOneQueryPerLookup(): void
     {
         $ops = AclTeam::create(['name' => 'Ops']);
         $ops->syncTeamRoles(['editor']);
         $user = User::factory()->create();
-
-        $grammar = DB::connection()->getQueryGrammar();
-        $walk = 'select ' . $grammar->wrap(Workspaces::parentColumn()) . ' from ' . $grammar->wrapTable((new AclWorkspace)->getTable());
 
         $queries = [];
         DB::listen(function ($query) use (&$queries): void {
@@ -483,15 +462,11 @@ class WorkspaceTest extends WorkspaceTestCase
 
         $ops->addUser($user, $this->branchB->id);
 
-        $this->assertNotEmpty(array_filter($queries, fn (string $sql): bool => str_contains($sql, $walk)));
+        $tree = array_filter($queries, fn (string $sql): bool => str_contains($sql, '"_n"."_rgt"') || str_contains($sql, '"parent_id" from'));
 
-        $queries = [];
-        $this->app->make(Reach::class)->ancestorsOf($this->branchA->id);
-        $queries = [];
-
-        $ops->addUser(User::factory()->create(), $this->branchA->id);
-
-        $this->assertSame([], array_filter($queries, fn (string $sql): bool => str_contains($sql, $walk)));
+        // The unrelated check reads the workspaces above and beneath with one comparison each, and no query walks a level.
+        $this->assertSame([], array_filter($queries, fn (string $sql): bool => str_contains($sql, 'select "parent_id" from')));
+        $this->assertLessThanOrEqual(1, count($tree));
     }
 
     public function testANewWorkspaceIsCoveredByTheOrgRolesAboveIt(): void
@@ -505,17 +480,27 @@ class WorkspaceTest extends WorkspaceTestCase
         $this->assertFalse($reach->covers($this->north->id, $root->id));
     }
 
-    public function testDeletingAWorkspaceRemovesItsPartition(): void
+    public function testDeletingAWorkspaceRemovesWhatWasAssignedAndScopedToIt(): void
     {
         [$ops, $user] = $this->ops();
+        $other = User::factory()->create();
+        $ops->addUser($other, $this->branchB->id);
 
-        $this->requestIn($user, $this->branchB->id);
-        $this->assertTrue(DB::table('roles')->where('workspace_id', $this->branchB->id)->exists());
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($this->branchB->id);
+        $other->givePermissionTo('articles.view');
+        $local = Role::create(['name' => 'local', 'team_id' => $this->branchB->id]);
+        $other->assignRole($local);
+
+        $this->assertTrue(DB::table('model_has_roles')->where('team_id', $this->branchB->id)->exists());
+        $this->assertTrue(DB::table('model_has_permissions')->where('team_id', $this->branchB->id)->exists());
 
         $this->branchB->delete();
 
-        $this->assertFalse(DB::table('roles')->where('workspace_id', $this->branchB->id)->exists());
-        $this->assertFalse(DB::table('model_has_roles')->where('workspace_id', $this->branchB->id)->exists());
+        $this->assertFalse(DB::table('model_has_roles')->where('team_id', $this->branchB->id)->exists());
+        $this->assertFalse(DB::table('model_has_permissions')->where('team_id', $this->branchB->id)->exists());
+        $this->assertFalse(Role::query()->where('name', 'local')->exists());
+        $this->assertSame(1, $this->rows($user, $this->north));
+        $this->assertTrue(User::find($other->id) !== null);
     }
 
     public function testEveryTeamInheritsTheTenantsGlobalsTeam(): void
@@ -562,8 +547,8 @@ class WorkspaceTest extends WorkspaceTestCase
 
         $this->requestIn($user, $this->north->id);
 
-        $this->assertTrue($this->canIn($user, $ops, $this->north, 'articles.view'));
-        $this->assertTrue($this->canIn($user, $ops, $this->north, 'articles.edit'));
+        $this->assertTrue($this->canIn($user, $this->north, 'articles.view'));
+        $this->assertTrue($this->canIn($user, $this->north, 'articles.edit'));
     }
 
     public function testTheWorkspaceOptionSetsTheCommandsWorkspace(): void
@@ -573,17 +558,10 @@ class WorkspaceTest extends WorkspaceTestCase
         $this->assertEquals($this->north->id, Workspace::id());
     }
 
-    public function testTheWorkspaceTablesExist(): void
+    public function testTheWorkspaceTableExistsAndTheTablesAreNotPartitioned(): void
     {
         $this->assertTrue(Schema::hasTable('acl_workspaces'));
-        $this->assertTrue(Schema::hasTable(Teams::ORGANIZATIONS_TABLE));
-        $this->assertTrue(Schema::hasColumn('roles', 'workspace_id'));
-    }
-
-    public function testTheOrgRolesAreKeyedByWorkspaceFirst(): void
-    {
-        $primary = collect(Schema::getIndexes(Teams::ORGANIZATIONS_TABLE))->firstWhere('primary', true);
-
-        $this->assertSame(['workspace_id', 'team_id', 'user_id'], $primary['columns']);
+        $this->assertFalse(Schema::hasTable('acl_organizations'));
+        $this->assertFalse(Schema::hasColumn('roles', 'workspace_id'));
     }
 }

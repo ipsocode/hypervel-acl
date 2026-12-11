@@ -1,0 +1,169 @@
+<?php
+
+declare(strict_types=1);
+
+use Hypervel\Database\Migrations\Migration;
+use Hypervel\Database\Schema\Blueprint;
+use Hypervel\Permission\Guard;
+use Hypervel\Permission\PermissionRegistrar;
+use Hypervel\Support\Facades\DB;
+use Hypervel\Support\Facades\Schema;
+use Ipsocode\Acl\Support\Config;
+use Ipsocode\Acl\Support\KeyType;
+use Ipsocode\Acl\Support\Teams;
+
+return new class extends Migration {
+    /**
+     * Run the migrations.
+     *
+     * With acl.tenant on, recreates the five permission tables in the partitioned shape the framework
+     * documents: the tenant column, not nullable, leads every primary key, unique key and index, and the
+     * assignment tables reference the role or permission of their own tenant. The tables are dropped
+     * first, so they must be empty: enable acl.tenant before anything is seeded.
+     *
+     * @throws RuntimeException when a permission table already has rows
+     */
+    public function up(): void
+    {
+        $tenant = Teams::tenantColumn();
+
+        if ($tenant === null || $this->partitioned($tenant)) {
+            return;
+        }
+
+        $names = config()->array('permission.table_names');
+        $columns = config()->array('permission.column_names');
+        $teams = config()->boolean('permission.teams');
+        $teamKey = $teams ? ($columns['team_foreign_key'] ?? PermissionRegistrar::DEFAULT_TEAM_FOREIGN_KEY) : null;
+        $pivotRole = $columns['role_pivot_key'] ?? PermissionRegistrar::DEFAULT_ROLE_PIVOT_KEY;
+        $pivotPermission = $columns['permission_pivot_key'] ?? PermissionRegistrar::DEFAULT_PERMISSION_PIVOT_KEY;
+        $morphKey = $columns['model_morph_key'];
+
+        foreach ($names as $table) {
+            throw_if(Schema::hasTable($table) && DB::table($table)->exists(), RuntimeException::class, "Table [{$table}] already has rows, which would have no tenant. Enable acl.tenant before seeding.");
+        }
+
+        // Read before the tables are dropped: they decide the key type when acl.key_type is null.
+        $key = KeyType::forMigration();
+        $guard = Guard::getModelForGuard(Config::guards()[0]);
+        $model = $guard === null ? KeyType::Id : KeyType::fromModel($guard);
+        $teamRole = Teams::TEAM_ROLE_TABLE;
+        $teamRoleHasForeign = Schema::hasTable($teamRole) && $this->referencesRoles($teamRole, $names['roles']);
+
+        // The team role table, where it exists, references the roles that are dropped here.
+        if ($teamRoleHasForeign) {
+            Schema::table($teamRole, static fn (Blueprint $table) => $table->dropForeign([Teams::TEAM_ROLE_ROLE]));
+        }
+
+        Schema::dropIfExists($names['role_has_permissions']);
+        Schema::dropIfExists($names['model_has_roles']);
+        Schema::dropIfExists($names['model_has_permissions']);
+        Schema::dropIfExists($names['roles']);
+        Schema::dropIfExists($names['permissions']);
+
+        foreach (['permissions', 'roles'] as $which) {
+            Schema::create($names[$which], static function (Blueprint $table) use ($tenant, $key, $teams, $teamKey, $which): void {
+                $table->string($tenant);
+                $key->primary($table);
+
+                if ($teams && $which === 'roles') {
+                    $table->unsignedBigInteger($teamKey)->nullable();
+                    $table->index([$tenant, $teamKey], 'roles_team_foreign_key_index');
+                }
+
+                $table->string('name');
+                $table->string('guard_name');
+                $table->timestamps();
+
+                $table->unique([$tenant, 'id']);
+                $table->unique($teams && $which === 'roles' ? [$tenant, $teamKey, 'name', 'guard_name'] : [$tenant, 'name', 'guard_name']);
+            });
+        }
+
+        Schema::create($names['role_has_permissions'], static function (Blueprint $table) use ($names, $tenant, $key, $pivotRole, $pivotPermission): void {
+            $table->string($tenant);
+            $key->reference($table, $pivotPermission);
+            $key->reference($table, $pivotRole);
+            $table->boolean('is_denied')->default(false);
+
+            $table->primary([$tenant, $pivotPermission, $pivotRole], 'role_has_permissions_permission_id_role_id_primary');
+
+            $table->foreign([$tenant, $pivotPermission])->references([$tenant, 'id'])->on($names['permissions'])->cascadeOnDelete();
+            $table->foreign([$tenant, $pivotRole])->references([$tenant, 'id'])->on($names['roles'])->cascadeOnDelete();
+        });
+
+        Schema::create($names['model_has_roles'], static function (Blueprint $table) use ($names, $tenant, $key, $model, $teamKey, $pivotRole, $morphKey): void {
+            $table->string($tenant);
+            $key->reference($table, $pivotRole);
+            $table->string('model_type');
+            $model->reference($table, $morphKey);
+
+            if ($teamKey !== null) {
+                $table->unsignedBigInteger($teamKey);
+                $table->primary([$tenant, $teamKey, $pivotRole, $morphKey, 'model_type'], 'model_has_roles_role_model_type_primary');
+            } else {
+                $table->primary([$tenant, $pivotRole, $morphKey, 'model_type'], 'model_has_roles_role_model_type_primary');
+            }
+
+            $table->index([$tenant, 'model_type', $morphKey], 'model_has_roles_partition_subject_index');
+
+            $table->foreign([$tenant, $pivotRole])->references([$tenant, 'id'])->on($names['roles'])->cascadeOnDelete();
+        });
+
+        Schema::create($names['model_has_permissions'], static function (Blueprint $table) use ($names, $tenant, $key, $model, $teamKey, $pivotPermission, $morphKey): void {
+            $table->string($tenant);
+            $key->reference($table, $pivotPermission);
+            $table->string('model_type');
+            $model->reference($table, $morphKey);
+            $table->boolean('is_denied')->default(false);
+
+            if ($teamKey !== null) {
+                $table->unsignedBigInteger($teamKey);
+                $table->primary([$tenant, $teamKey, $pivotPermission, $morphKey, 'model_type'], 'model_has_permissions_permission_model_type_primary');
+            } else {
+                $table->primary([$tenant, $pivotPermission, $morphKey, 'model_type'], 'model_has_permissions_permission_model_type_primary');
+            }
+
+            $table->index([$tenant, 'model_type', $morphKey], 'model_has_permissions_partition_subject_index');
+
+            $table->foreign([$tenant, $pivotPermission])->references([$tenant, 'id'])->on($names['permissions'])->cascadeOnDelete();
+        });
+
+        if ($teamRoleHasForeign) {
+            Schema::table($teamRole, static fn (Blueprint $table) => $table->foreign(Teams::TEAM_ROLE_ROLE)->references('id')->on($names['roles'])->cascadeOnDelete());
+        }
+    }
+
+    /**
+     * Reverse the migrations.
+     *
+     * The tables are left as they are: dropping the tenant would need the unpartitioned shape back.
+     */
+    public function down(): void
+    {
+    }
+
+    /**
+     * Determine whether the roles table already leads its keys with the tenant.
+     */
+    protected function partitioned(string $tenant): bool
+    {
+        $roles = config()->array('permission.table_names')['roles'];
+
+        return Schema::hasTable($roles) && Schema::hasColumn($roles, $tenant);
+    }
+
+    /**
+     * Determine whether a table has a foreign key to the roles table.
+     */
+    protected function referencesRoles(string $table, string $roles): bool
+    {
+        foreach (Schema::getForeignKeys($table) as $foreign) {
+            if ($foreign['foreign_table'] === $roles) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+};

@@ -4,19 +4,22 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Tests\Feature;
 
-use Hypervel\Database\QueryException;
+use Hypervel\Database\Eloquent\Model;
 use Hypervel\Http\Request;
+use Hypervel\Permission\Models\Role;
+use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Permission\Support\Config;
 use Hypervel\Support\Facades\DB;
 use Hypervel\Testbench\Attributes\WithConfig;
-use Ipsocode\Acl\Access\AccessSync;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Models\AclWorkspace;
-use Ipsocode\Acl\Support\Teams;
+use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tests\Fixtures\AppWorkspace;
 use Ipsocode\Acl\Tests\WorkspaceTestCase;
 use Ipsocode\Acl\Workspaces\Reach;
 use Ipsocode\Acl\Workspaces\RequestWorkspaceResolver;
+use Ipsocode\Acl\Workspaces\UserReach;
 use Mockery as m;
 use RuntimeException;
 use Workbench\App\Models\User;
@@ -39,14 +42,14 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $this->corporate = AclWorkspace::create(['name' => 'Corporate', 'kind' => 'corporate']);
         $this->north = AclWorkspace::create(['name' => 'North', 'kind' => 'region', 'parent_id' => $this->corporate->id]);
         $this->branch = AclWorkspace::create(['name' => 'Branch', 'kind' => 'branch', 'parent_id' => $this->north->id]);
-        $this->elsewhere = AclWorkspace::create(['name' => 'Elsewhere']);
+        $this->elsewhere = AclWorkspace::create(['name' => 'Elsewhere', 'parent_id' => $this->corporate->id]);
 
         (new AclSeeder)->run();
 
         $this->admins = AclTeam::create(['name' => 'Admins']);
         $this->admins->syncTeamRoles(['manager']);
 
-        // An org role in the home workspace covers the whole tree.
+        // An org role in the root covers the whole tree.
         $admin = User::factory()->create();
         $this->admins->addUser($admin);
 
@@ -77,7 +80,7 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $this->postJson('acl/workspaces', ['name' => 'North', 'parent_id' => $this->north->id])->assertCreated();
         $this->putJson("acl/workspaces/{$sibling->id}", ['name' => 'North'])->assertUnprocessable()->assertJsonValidationErrors('name');
         $this->putJson("acl/workspaces/{$sibling->id}", ['name' => 'Sibling', 'parent_id' => $this->corporate->id])->assertOk();
-        $this->postJson('acl/workspaces', ['name' => 'Elsewhere', 'parent_id' => null])->assertCreated();
+        $this->postJson('acl/workspaces', ['name' => 'Elsewhere', 'parent_id' => $this->north->id])->assertCreated();
     }
 
     public function testAWorkspaceIsShownWithItsAncestors(): void
@@ -108,7 +111,7 @@ class WorkspaceHttpTest extends WorkspaceTestCase
 
         $this->putJson("acl/workspaces/{$this->corporate->id}", ['name' => 'Corporate', 'parent_id' => $this->north->id])->assertUnprocessable();
         $this->putJson("acl/workspaces/{$this->north->id}", ['name' => 'North', 'parent_id' => $this->north->id])->assertUnprocessable();
-        $this->putJson("acl/workspaces/{$this->north->id}", ['name' => 'North', 'parent_id' => null])->assertOk();
+        $this->putJson("acl/workspaces/{$this->north->id}", ['name' => 'North', 'parent_id' => null])->assertUnprocessable();
     }
 
     public function testAWorkspaceWithChildrenCannotBeDeleted(): void
@@ -124,19 +127,103 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $user = User::factory()->create();
 
         $this->postJson("acl/teams/{$ops->id}/users", ['user_id' => $user->id, 'workspace' => $this->north->id])->assertCreated();
-        $this->assertSame(1, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertSame(1, $this->orgRoles($user)->count());
 
         // The workspace chain rule is a validation error.
         $this->postJson("acl/teams/{$ops->id}/users", ['user_id' => $user->id, 'workspace' => $this->branch->id])->assertUnprocessable();
 
         $this->deleteJson("acl/teams/{$ops->id}/users/{$user->id}?workspace={$this->north->id}")->assertNoContent();
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertSame(0, $this->orgRoles($user)->count());
     }
 
-    public function testTheReachIsTheWorkspaceTheRequestActsInAndBeneath(): void
+    public function testTheReachListsEveryWorkspaceTheOrgRolesCoverInTreeOrder(): void
     {
-        $this->getJson('acl/reach')->assertOk()->assertJsonCount(5, 'data');
-        $this->withHeader('X-Workspace', (string) $this->north->id)->getJson('acl/reach')->assertOk()->assertJsonCount(2, 'data');
+        $response = $this->getJson('acl/reach')->assertOk()
+            ->assertJsonCount(4, 'data.workspaces')
+            ->assertJsonMissingPath('data.tenants')
+            ->assertJsonPath('data.switch', ['tenant' => false, 'workspace' => true])
+            ->assertJsonPath('data.current.workspace', $this->corporate->id)
+            ->assertJsonPath('data.current.team', $this->admins->id)
+            ->assertJsonPath('data.org_roles.0.team.name', 'Admins')
+            ->assertJsonPath('data.org_roles.0.workspace.name', 'Corporate');
+
+        $this->assertSame(
+            ['Corporate', 'North', 'Branch', 'Elsewhere'],
+            array_column($response->json('data.workspaces'), 'name'),
+        );
+        $this->assertSame([0, 1, 2, 1], array_column($response->json('data.workspaces'), 'depth'));
+        $this->assertSame([$this->corporate->id], array_unique(array_column($response->json('data.workspaces'), 'org_role_workspace_id')));
+        $this->assertSame([null, $this->corporate->id, $this->north->id, $this->corporate->id], array_column($response->json('data.workspaces'), 'parent_id'));
+    }
+
+    public function testTheCurrentWorkspaceFollowsTheRequest(): void
+    {
+        $this->withHeader('X-Workspace', (string) $this->north->id)->getJson('acl/reach')->assertOk()
+            ->assertJsonPath('data.current.workspace', $this->north->id)
+            ->assertJsonCount(4, 'data.workspaces');
+    }
+
+    public function testAUserWithOneOrgRoleInALeafHasNothingToSwitchBetween(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $ops->syncTeamRoles(['manager']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->branch->id);
+
+        $this->actingAs($user)->getJson('acl/reach')->assertOk()
+            ->assertJsonCount(1, 'data.workspaces')
+            ->assertJsonPath('data.workspaces.0.id', $this->branch->id)
+            ->assertJsonPath('data.switch.workspace', false);
+    }
+
+    public function testTheOrgRoleThatCoversAWorkspaceIsNamedForEachOne(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $sales = AclTeam::create(['name' => 'Sales']);
+        $ops->syncTeamRoles(['manager']);
+        $sales->syncTeamRoles(['manager']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->branch->id);
+        $sales->addUser($user, $this->elsewhere->id);
+
+        $response = $this->actingAs($user)->withHeader('X-Workspace', (string) $this->branch->id)->getJson('acl/reach')->assertOk();
+
+        $this->assertSame(
+            [$this->branch->id => $this->branch->id, $this->elsewhere->id => $this->elsewhere->id],
+            array_column($response->json('data.workspaces'), 'org_role_workspace_id', 'id'),
+        );
+        $this->assertCount(2, $response->json('data.org_roles'));
+    }
+
+    public function testTheReachOfAUserWithNoOrgRoleIsEmpty(): void
+    {
+        $reach = $this->app->make(UserReach::class)->for(User::factory()->create());
+
+        $this->assertSame([], $reach['org_roles']);
+        $this->assertSame([], $reach['workspaces']);
+        $this->assertNull($reach['current']['team']);
+        $this->assertSame(['tenant' => false, 'workspace' => false], $reach['switch']);
+    }
+
+    public function testTheReachAsksTheSameNumberOfQueriesForFewAndManyWorkspaces(): void
+    {
+        $count = function (): int {
+            DB::flushQueryLog();
+            DB::enableQueryLog();
+            $this->getJson('acl/reach')->assertOk();
+
+            return count(DB::getQueryLog());
+        };
+
+        $count();
+        $few = $count();
+
+        foreach (range(1, 40) as $number) {
+            AclWorkspace::create(['name' => 'Extra ' . $number, 'parent_id' => $this->north->id]);
+        }
+
+        $count();
+        $this->assertSame($few, $count());
     }
 
     public function testAnOrgRoleBelowHomeActsInItsWorkspace(): void
@@ -155,50 +242,107 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $user = User::factory()->create();
 
         $this->withHeader('X-Workspace', (string) $this->north->id)->postJson("acl/teams/{$ops->id}/users", ['user_id' => $user->id])->assertCreated();
-        $this->assertSame($this->north->id, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->value('workspace_id'));
+        $this->assertSame($this->north->id, $this->orgRoles($user)->value('model_has_roles.team_id'));
 
         $other = User::factory()->create();
         $this->withHeader('X-Workspace', (string) $this->north->id)->postJson("acl/teams/{$ops->id}/users", ['user_id' => $other->id, 'workspace' => $this->elsewhere->id])->assertUnprocessable();
         $this->withHeader('X-Workspace', (string) $this->north->id)->postJson("acl/teams/{$ops->id}/users", ['user_id' => $other->id, 'workspace' => 0])->assertUnprocessable();
         $this->postJson("acl/teams/{$ops->id}/users", ['user_id' => $other->id, 'workspace' => 9999])->assertUnprocessable();
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $other->id)->count());
+        $this->assertSame(0, $this->orgRoles($other)->count());
     }
 
-    public function testOnlyTheHomeWorkspaceCreatesOrMovesAWorkspaceToTheTop(): void
+    public function testTheTreeHasOneRootThatCannotBeMovedOrDeleted(): void
     {
-        $this->postJson('acl/workspaces', ['name' => 'Root'])->assertCreated();
+        $this->postJson('acl/workspaces', ['name' => 'Root'])->assertUnprocessable();
+        $this->postJson('acl/workspaces', ['name' => 'Root', 'parent_id' => null])->assertUnprocessable();
+        $this->putJson("acl/workspaces/{$this->branch->id}", ['name' => 'Branch', 'parent_id' => null])->assertUnprocessable();
+        $this->putJson("acl/workspaces/{$this->corporate->id}", ['name' => 'Group', 'parent_id' => $this->branch->id])->assertUnprocessable();
+        $this->deleteJson("acl/workspaces/{$this->corporate->id}")->assertUnprocessable();
 
-        $this->withHeader('X-Workspace', (string) $this->north->id)->postJson('acl/workspaces', ['name' => 'Root'])->assertUnprocessable();
-        $this->withHeader('X-Workspace', (string) $this->north->id)->postJson('acl/workspaces', ['name' => 'Root', 'parent_id' => null])->assertUnprocessable();
-        $this->withHeader('X-Workspace', (string) $this->north->id)->putJson("acl/workspaces/{$this->branch->id}", ['name' => 'Branch', 'parent_id' => null])->assertUnprocessable();
-        $this->withHeader('X-Workspace', (string) $this->north->id)->putJson("acl/workspaces/{$this->branch->id}", ['name' => 'Renamed'])->assertOk();
-        $this->assertSame($this->north->id, $this->branch->refresh()->parent_id);
+        // The root is renamed, and stays the root.
+        $this->putJson("acl/workspaces/{$this->corporate->id}", ['name' => 'Group', 'parent_id' => null])->assertOk();
+        $this->assertSame($this->corporate->id, Workspaces::scoped()->whereIsRoot()->value('id'));
+        $this->assertSame($this->corporate->id, Workspaces::root()->getKey());
     }
 
     public function testAWorkspaceThatDoesNotExistIsRefusedAndNotRemembered(): void
     {
         $this->withHeader('X-Workspace', '987654')->getJson('acl/teams')->assertForbidden();
-        $this->assertNull(cache()->get(Reach::CACHE_KEY_PREFIX . '987654'));
-
         $reach = $this->app->make(Reach::class);
 
-        $this->assertSame([987654], $reach->ancestorsOf(987654));
-        $this->assertNull(cache()->get(Reach::CACHE_KEY_PREFIX . '987654'));
+        $this->assertFalse($reach->exists(987654));
+        $this->assertSame([], $reach->ancestorsOf(987654));
         $this->assertSame([$this->north->id, $this->corporate->id], $reach->ancestorsOf($this->north->id));
-        $this->assertSame([$this->north->id, $this->corporate->id], cache()->get(Reach::CACHE_KEY_PREFIX . $this->north->id)['ancestors']);
     }
 
-    public function testADeleteThatFailsKeepsTheWorkspacesRoles(): void
+    public function testADeleteThatFailsKeepsTheWorkspacesAssignmentsAndRoles(): void
     {
-        $roles = DB::table(Config::rolesTable())->where('workspace_id', $this->north->id)->count();
-        $this->assertGreaterThan(0, $roles);
+        $user = User::factory()->create();
+        $this->admins->addUser($user, $this->north->id);
+
+        $this->app->make(PermissionRegistrar::class)->setPermissionsTeamId($this->north->id);
+        Role::create(['name' => 'local', 'team_id' => $this->north->id]);
+        $assignments = DB::table(Config::modelHasRolesTable())->where('team_id', $this->north->id)->count();
+        $this->assertGreaterThan(0, $assignments);
+
+        $failure = new RuntimeException('The delete was refused.');
+        AclWorkspace::deleting(static fn () => throw $failure);
 
         try {
             $this->north->delete();
-            $this->fail('The workspace has others beneath it.');
-        } catch (QueryException) {
-            $this->assertSame($roles, DB::table(Config::rolesTable())->where('workspace_id', $this->north->id)->count());
+            $this->fail('The delete should have failed.');
+        } catch (RuntimeException $thrown) {
+            $this->assertSame($failure, $thrown);
+            $this->assertSame($assignments, DB::table(Config::modelHasRolesTable())->where('team_id', $this->north->id)->count());
+            $this->assertTrue(Role::query()->where('name', 'local')->exists());
         }
+    }
+
+    public function testAMemberOfTwoWorkspacesIsListedOncePerOrgRoleWithinTheReach(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->branch->id);
+        $ops->addUser($user, $this->elsewhere->id);
+
+        $this->getJson("acl/teams/{$ops->id}/users")->assertOk()->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.user', $user->id);
+
+        $this->withHeader('X-Workspace', (string) $this->north->id)->getJson("acl/teams/{$ops->id}/users")->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.workspace.id', $this->branch->id);
+    }
+
+    public function testAMemberIsMovedAndTheEntryInTheTargetIsReturned(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->branch->id);
+
+        $this->patchJson("acl/teams/{$ops->id}/users/{$user->id}", ['from' => $this->branch->id, 'to' => $this->elsewhere->id])->assertOk()
+            ->assertJsonPath('data', ['user' => $user->id, 'workspace' => ['id' => $this->elsewhere->id, 'name' => 'Elsewhere', 'kind' => null]]);
+
+        $this->assertSame([$this->elsewhere->id], $this->orgRoles($user)->pluck('model_has_roles.team_id')->all());
+    }
+
+    public function testAMoveIsRefusedForAnOrgRoleTheUserDoesNotHoldAWorkspaceOutsideTheReachOrAClash(): void
+    {
+        $ops = AclTeam::create(['name' => 'Ops']);
+        $sales = AclTeam::create(['name' => 'Sales']);
+        $user = User::factory()->create();
+        $ops->addUser($user, $this->branch->id);
+        $sales->addUser($user, $this->elsewhere->id);
+        $url = "acl/teams/{$ops->id}/users/{$user->id}";
+
+        $this->patchJson($url, ['from' => $this->north->id, 'to' => $this->elsewhere->id])->assertUnprocessable()->assertJsonValidationErrors('from');
+        $this->patchJson($url, ['from' => $this->branch->id, 'to' => 9999])->assertUnprocessable()->assertJsonValidationErrors('to');
+        $this->patchJson($url, ['from' => $this->branch->id, 'to' => $this->elsewhere->id])->assertStatus(409);
+        $this->patchJson($url, ['from' => $this->branch->id])->assertUnprocessable();
+
+        $this->assertSame(2, $this->orgRoles($user)->count());
+
+        $nobody = User::factory()->create();
+        $this->actingAs($nobody)->patchJson($url, ['from' => $this->branch->id, 'to' => $this->north->id])->assertForbidden();
     }
 
     public function testAnOrgRoleBelowHomeRemovesAndListsOnlyWithinItsReach(): void
@@ -218,17 +362,17 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         // The header stays on the test's requests from here on.
         $north = $this->withHeader('X-Workspace', (string) $this->north->id);
 
-        $north->getJson("acl/teams/{$ops->id}/users")->assertOk()->assertJsonPath('data', [$inNorth->id]);
+        $north->getJson("acl/teams/{$ops->id}/users")->assertOk()->assertJsonPath('data', [['user' => $inNorth->id, 'workspace' => ['id' => $this->branch->id, 'name' => 'Branch', 'kind' => 'branch']]]);
 
         $north->deleteJson("acl/teams/{$ops->id}/users/{$inSouth->id}?workspace={$south->id}")->assertUnprocessable();
         $north->deleteJson("acl/teams/{$ops->id}/users/{$inSouth->id}")->assertNoContent();
-        $this->assertSame(1, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $inSouth->id)->count());
+        $this->assertSame(1, $this->orgRoles($inSouth)->count());
 
         $north->deleteJson("acl/teams/{$ops->id}/users/{$inNorth->id}")->assertNoContent();
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $inNorth->id)->count());
+        $this->assertSame(0, $this->orgRoles($inNorth)->count());
     }
 
-    public function testRemovingAMemberBelowHomeReleasesTheirRolesOnceInOneTransaction(): void
+    public function testRemovingAMemberBelowHomeReleasesEachOrgRoleInTheReach(): void
     {
         $ops = AclTeam::create(['name' => 'Ops']);
         $ops->syncTeamRoles(['manager']);
@@ -243,29 +387,40 @@ class WorkspaceHttpTest extends WorkspaceTestCase
 
         $deletes = array_filter(DB::getQueryLog(), fn (array $query): bool => str_starts_with($query['query'], 'delete from') && str_contains($query['query'], Config::modelHasRolesTable()));
 
-        $this->assertCount(1, $deletes);
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertCount(2, $deletes);
+        $this->assertSame(0, $this->orgRoles($user)->count());
     }
 
     public function testAFailedReleaseLeavesTheOrgRolesInPlace(): void
     {
         $ops = AclTeam::create(['name' => 'Ops']);
+        $south = AclWorkspace::create(['name' => 'South', 'parent_id' => $this->north->id]);
         $user = User::factory()->create();
         $ops->addUser($user, $this->branch->id);
+        $ops->addUser($user, $south->id);
 
         $failure = new RuntimeException('The connection was lost.');
-        $sync = m::mock(AccessSync::class);
-        $sync->shouldReceive('releaseMember')->once()->andThrow($failure);
-        $this->app->instance(AccessSync::class, $sync);
+        $real = $this->app->make(OrgRoles::class);
+        $calls = 0;
+
+        $orgs = m::mock(OrgRoles::class, [$this->app->make(PermissionRegistrar::class), $this->app->make(Reach::class)])->makePartial();
+        $orgs->shouldReceive('remove')->andReturnUsing(function (Model $user, array $roles, int|string $workspace) use ($real, $failure, &$calls): void {
+            if (++$calls === 2) {
+                throw $failure;
+            }
+
+            $real->remove($user, $roles, $workspace);
+        });
+        $this->app->instance(OrgRoles::class, $orgs);
 
         try {
-            $ops->removeUser($user, [$this->branch->id]);
+            $ops->removeUser($user);
             $this->fail('The release should have failed.');
         } catch (RuntimeException $thrown) {
             $this->assertSame($failure, $thrown);
         }
 
-        $this->assertSame(1, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertSame(2, $this->orgRoles($user)->count());
     }
 
     public function testAWorkspaceKeyMustBeOneKey(): void
@@ -281,6 +436,8 @@ class WorkspaceHttpTest extends WorkspaceTestCase
     {
         $ops = AclTeam::create(['name' => 'Ops']);
         $sales = AclTeam::create(['name' => 'Sales']);
+        $ops->syncTeamRoles(['manager']);
+        $sales->syncTeamRoles(['manager']);
         $user = User::factory()->create();
         $ops->addUser($user, $this->branch->id);
         $sales->addUser($user, $this->elsewhere->id);
@@ -293,33 +450,6 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $this->putJson("acl/workspaces/{$this->branch->id}", ['name' => 'Branch', 'parent_id' => $this->elsewhere->id])->assertOk();
     }
 
-    public function testACachedWorkspaceNeedsNoQuery(): void
-    {
-        $reach = $this->app->make(Reach::class);
-        $reach->exists($this->north->id);
-
-        DB::enableQueryLog();
-        $reach->exists($this->north->id);
-        $reach->ancestorsOf($this->north->id);
-
-        $this->assertSame([], array_filter(DB::getQueryLog(), fn (array $query): bool => str_contains($query['query'], 'acl_workspaces')));
-    }
-
-    public function testTheCachedTreeIsForgottenAgainWhenTheTransactionCommits(): void
-    {
-        $reach = $this->app->make(Reach::class);
-        $reach->ancestorsOf($this->branch->id);
-
-        DB::transaction(function (): void {
-            $this->branch->update(['parent_id' => $this->corporate->id]);
-
-            // A request in the meantime reads the old parent and caches it.
-            cache()->forever(Reach::CACHE_KEY_PREFIX . $this->branch->id, ['tenant' => null, 'ancestors' => [$this->branch->id, $this->north->id, $this->corporate->id]]);
-        });
-
-        $this->assertSame([$this->branch->id, $this->corporate->id], $reach->ancestorsOf($this->branch->id));
-    }
-
     public function testTheHomeWorkspaceRemovesEveryOrgRoleOfATeamWhenNoneIsNamed(): void
     {
         $ops = AclTeam::create(['name' => 'Ops']);
@@ -327,7 +457,7 @@ class WorkspaceHttpTest extends WorkspaceTestCase
         $ops->addUser($user, $this->north->id);
 
         $this->deleteJson("acl/teams/{$ops->id}/users/{$user->id}")->assertNoContent();
-        $this->assertSame(0, DB::table(Teams::ORGANIZATIONS_TABLE)->where('user_id', $user->id)->count());
+        $this->assertSame(0, $this->orgRoles($user)->count());
     }
 
     public function testAnEmptyWorkspaceHeaderForgetsTheSelection(): void

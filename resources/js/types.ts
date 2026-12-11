@@ -40,4 +40,34 @@ export interface Workspace {
     meta: Record<string, unknown> | null;
 }
 
+export interface WorkspaceRef {
+    id: number | string;
+    name: string | null;
+    kind: string | null;
+}
+
+export interface OrgRole {
+    team: { id: number | string; name: string | null };
+    workspace: WorkspaceRef | null;
+}
+
+export interface ReachWorkspace extends WorkspaceRef {
+    parent_id: number | string | null;
+    depth: number;
+    org_role_workspace_id: number | string | null;
+}
+
+export interface Reach {
+    tenants?: Array<number | string>;
+    org_roles: OrgRole[];
+    workspaces: ReachWorkspace[];
+    current: { tenant: number | string | null; workspace: number | string | null; team: number | string | null };
+    switch: { tenant: boolean; workspace: boolean };
+}
+
+export interface Member {
+    user: number | string;
+    workspace: WorkspaceRef | null;
+}
+
 export type Errors = Record<string, string[]>;

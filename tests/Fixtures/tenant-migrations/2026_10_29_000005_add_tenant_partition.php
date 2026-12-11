@@ -3,4 +3,4 @@
 declare(strict_types=1);
 
 // The stub the setup command copies into an application, loaded as it ships.
-return require __DIR__ . '/../../../database/migrations/add_tenant_column.php.stub';
+return require __DIR__ . '/../../../database/migrations/add_tenant_partition.php.stub';

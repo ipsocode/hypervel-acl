@@ -44,6 +44,15 @@ class HttpTest extends TestCase
         $this->actingAs($this->admin)->getJson('acl/roles')->assertOk();
     }
 
+    public function testTheReachOfAnInstallWithNeitherTenantsNorWorkspacesHasNothingToSwitch(): void
+    {
+        $this->getJson('acl/reach')->assertOk()
+            ->assertJsonMissingPath('data.tenants')
+            ->assertJsonPath('data.workspaces', [])
+            ->assertJsonPath('data.switch', ['tenant' => false, 'workspace' => false])
+            ->assertJsonPath('data.current.team', $this->admins->id);
+    }
+
     public function testRoleCrudAndPermissionSync(): void
     {
         $this->postJson('acl/roles', ['name' => 'auditor'])->assertCreated()->assertJsonPath('data.name', 'auditor');
@@ -102,7 +111,7 @@ class HttpTest extends TestCase
         $user = User::factory()->create();
 
         $this->postJson("acl/teams/{$ops->id}/users", ['user_id' => $user->id])->assertCreated();
-        $this->getJson("acl/teams/{$ops->id}/users")->assertOk()->assertJsonPath('data', [$user->id]);
+        $this->getJson("acl/teams/{$ops->id}/users")->assertOk()->assertJsonPath('data', [['user' => $user->id, 'workspace' => null]]);
 
         // The user is in Ops already: a second team of the tenant is refused.
         $this->postJson("acl/teams/{$this->admins->id}/users", ['user_id' => $user->id])->assertUnprocessable();

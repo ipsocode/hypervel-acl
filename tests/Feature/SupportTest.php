@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace Ipsocode\Acl\Tests\Feature;
 
 use Hypervel\Database\Migrations\Migrator;
+use Hypervel\Permission\PermissionRegistrar;
 use Ipsocode\Acl\AclServiceProvider;
 use Ipsocode\Acl\Database\Seeders\AclSeeder as BaseSeeder;
 use Ipsocode\Acl\Exceptions\TenantNotEnabled;
 use Ipsocode\Acl\Exceptions\WorkspaceNotEnabled;
 use Ipsocode\Acl\Support\Config;
-use Ipsocode\Acl\Support\Workspaces;
 use Ipsocode\Acl\Tests\Fixtures\PlainRole;
 use Ipsocode\Acl\Tests\TestCase;
 use LogicException;
@@ -25,6 +25,11 @@ class SupportTest extends TestCase
         $this->assertSame('', PlainRole::Plain->description());
         $this->assertNull(PlainRole::Plain->mirrors());
         $this->assertInstanceOf(BaseSeeder::class, new AclSeeder);
+    }
+
+    public function testNoPartitionIsConfiguredWithTenantsOff(): void
+    {
+        $this->assertFalse(PermissionRegistrar::partitioningEnabled());
     }
 
     public function testMakeAclSeederWritesTheStub(): void
@@ -53,7 +58,7 @@ class SupportTest extends TestCase
             $this->artisan('acl:make-seeder', ['name' => 'TmpForceSeeder', '--force' => true])->assertExitCode(0);
             $this->assertStringContainsString('extends BaseAclSeeder', file_get_contents($path));
 
-            config(['permission.teams' => false]);
+            config(['acl.workspace' => true, 'permission.teams' => false]);
             file_put_contents($path, 'edited');
             $this->artisan('acl:make-seeder', ['name' => 'TmpForceSeeder', '--force' => true])
                 ->expectsOutputToContain('permission:setup-teams')
@@ -77,7 +82,7 @@ class SupportTest extends TestCase
         config(['permission.models.team' => null, 'acl.models.team' => null]);
         (new AclServiceProvider($this->app))->assertTeamsConfigured();
 
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
 
         $this->expectException(LogicException::class);
         (new AclServiceProvider($this->app))->assertTeamsConfigured();
@@ -92,7 +97,7 @@ class SupportTest extends TestCase
 
     public function testAWebBootAlsoNeedsTeams(): void
     {
-        config(['permission.teams' => false]);
+        config(['acl.workspace' => true, 'permission.teams' => false]);
         $this->app->setRunningInConsole(false);
 
         try {
@@ -101,11 +106,6 @@ class SupportTest extends TestCase
         } finally {
             $this->app->setRunningInConsole(true);
         }
-    }
-
-    public function testTheTeamOptionSetsTheCurrentTeamOfACommand(): void
-    {
-        $this->artisan('permission:show', ['--team' => '3'])->assertExitCode(0);
     }
 
     public function testTenantsAndWorkspacesMustBeEnabledToBeEnsured(): void
@@ -134,12 +134,5 @@ class SupportTest extends TestCase
 
         $this->assertTrue(Config::tenantEnabled());
         $this->assertTrue(Config::workspaceEnabled());
-    }
-
-    public function testTheWorkspaceColumnNeedsWorkspacesOn(): void
-    {
-        $this->expectException(WorkspaceNotEnabled::class);
-
-        Workspaces::column();
     }
 }

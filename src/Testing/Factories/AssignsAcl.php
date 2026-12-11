@@ -9,6 +9,7 @@ use Hypervel\Database\Eloquent\Model;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Collection;
 use Ipsocode\Acl\Contracts\Team;
+use Ipsocode\Acl\Workspace;
 use LogicException;
 
 /**
@@ -27,12 +28,12 @@ trait AssignsAcl
     protected array $aclSteps = [];
 
     /**
-     * Assign roles directly, under the team set by inTeam(), after the model is created.
+     * Assign roles directly, in the current workspace, after the model is created.
      */
     public function role(string ...$roles): static
     {
-        return $this->withAclStep(function (Model $model, Model $team) use ($roles): void {
-            app(PermissionRegistrar::class)->setPermissionsTeamId($team);
+        return $this->withAclStep(function (Model $model) use ($roles): void {
+            app(PermissionRegistrar::class)->setPermissionsTeamId(Workspace::id());
 
             $model->assignRole(...$roles); // @phpstan-ignore method.notFound (the model uses HasRoles)
         });

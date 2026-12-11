@@ -6,8 +6,10 @@ namespace Ipsocode\Acl;
 
 use Hypervel\Console\Events\ArtisanStarting;
 use Hypervel\Console\Events\BeforeHandle;
-use Hypervel\Permission\Events\RoleAttachedEvent;
-use Hypervel\Permission\Events\RoleDetachedEvent;
+use Hypervel\Database\Eloquent\Model;
+use Hypervel\Permission\Contracts\Role as RoleContract;
+use Hypervel\Permission\Events\PermissionAttachedEvent;
+use Hypervel\Permission\Events\PermissionDetachedEvent;
 use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Support\Facades\DB;
 use Hypervel\Support\Facades\Event;
@@ -15,21 +17,21 @@ use Hypervel\Support\Facades\File;
 use Hypervel\Support\Facades\Route;
 use Hypervel\Support\ServiceProvider;
 use InvalidArgumentException;
-use Ipsocode\Acl\Access\AccessSync;
+use Ipsocode\Acl\Access\TeamRoles;
 use Ipsocode\Acl\Console\MakeAclSeederCommand;
 use Ipsocode\Acl\Console\SetupCommand;
 use Ipsocode\Acl\Console\StatusCommand;
-use Ipsocode\Acl\Contracts\Team;
+use Ipsocode\Acl\Contracts\TenantResolver;
 use Ipsocode\Acl\Contracts\WorkspaceResolver;
 use Ipsocode\Acl\Events\OrgRoleAdding;
 use Ipsocode\Acl\Http\Middleware\ResolveAcl;
 use Ipsocode\Acl\Http\UiAssets;
 use Ipsocode\Acl\Listeners\EnsureOrgRolesAreUnrelated;
-use Ipsocode\Acl\Permission\TenantPermissionRegistrar;
 use Ipsocode\Acl\Support\Config;
 use Ipsocode\Acl\Support\Frontend;
 use Ipsocode\Acl\Support\Teams;
 use Ipsocode\Acl\Support\Workspaces;
+use Ipsocode\Acl\Tenants\RequestTenantResolver;
 use Ipsocode\Acl\Workspaces\RequestWorkspaceResolver;
 use LogicException;
 use Symfony\Component\Console\Input\InputOption;
@@ -40,15 +42,14 @@ class AclServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(__DIR__ . '/../config/acl.php', 'acl');
 
-        // Unbound in the framework, so this replaces the auto-singleton every caller resolves.
-        $this->app->singleton(PermissionRegistrar::class, TenantPermissionRegistrar::class);
-
-        $this->app->singleton(WorkspaceResolver::class, RequestWorkspaceResolver::class);
-
-        // The framework reads the partition whenever it queries or caches; without one set, the home workspace.
-        if (Workspaces::enabled()) {
-            PermissionRegistrar::resolvePartitionUsing(Workspaces::column(), static fn (): int|string => Workspace::id());
+        // The framework's row partition keeps each tenant's roles, permissions, assignments and cache entries apart.
+        // With no tenant selected, it throws instead of running unscoped.
+        if (($column = Teams::tenantColumn()) !== null) {
+            PermissionRegistrar::resolvePartitionUsing($column, static fn (): int|string|null => Tenant::id());
         }
+
+        $this->app->singleton(TenantResolver::class, RequestTenantResolver::class);
+        $this->app->singleton(WorkspaceResolver::class, RequestWorkspaceResolver::class);
     }
 
     public function boot(): void
@@ -63,8 +64,8 @@ class AclServiceProvider extends ServiceProvider
 
             $this->publishesMigrations([
                 __DIR__ . '/../database/migrations/2026_10_29_000002_create_acl_teams_table.php' => database_path('migrations/2026_10_29_000002_create_acl_teams_table.php'),
-                __DIR__ . '/../database/migrations/2026_10_29_000003_create_acl_organizations_table.php' => database_path('migrations/2026_10_29_000003_create_acl_organizations_table.php'),
                 __DIR__ . '/../database/migrations/2026_10_29_000004_create_acl_workspaces_table.php' => database_path('migrations/2026_10_29_000004_create_acl_workspaces_table.php'),
+                __DIR__ . '/../database/migrations/2026_10_29_000005_create_acl_team_role_table.php' => database_path('migrations/2026_10_29_000005_create_acl_team_role_table.php'),
             ], 'acl-migrations');
 
             $this->publishes([__DIR__ . '/../dist' => public_path('vendor/acl')], 'acl-assets');
@@ -78,18 +79,16 @@ class AclServiceProvider extends ServiceProvider
         // With no team model of its own, the application uses the package's, whose table this creates.
         if (Teams::usesPackageModel()) {
             $this->loadMigrationsFrom(__DIR__ . '/../database/migrations/2026_10_29_000002_create_acl_teams_table.php');
+            $this->loadMigrationsFrom(__DIR__ . '/../database/migrations/2026_10_29_000005_create_acl_team_role_table.php');
         }
 
         if (Workspaces::enabled() && Workspaces::usesPackageModel()) {
             $this->loadMigrationsFrom(__DIR__ . '/../database/migrations/2026_10_29_000004_create_acl_workspaces_table.php');
         }
 
-        $this->loadMigrationsFrom(__DIR__ . '/../database/migrations/2026_10_29_000003_create_acl_organizations_table.php');
-
         $this->registerListeners();
 
-        // @phpstan-ignore hypervel.untypedConfigRead (any truthy value counts)
-        if ($this->app->get('config')->get('acl.routes.enabled')) {
+        if (Config::routesEnabled()) {
             $this->loadRoutesFrom(__DIR__ . '/../routes/acl.php');
         }
 
@@ -103,8 +102,6 @@ class AclServiceProvider extends ServiceProvider
      */
     protected function registerUi(): void
     {
-        $config = $this->app->get('config');
-
         $this->loadViewsFrom(__DIR__ . '/../resources/views', 'acl');
 
         // The published bundle is hashed here, before the workers fork, so no request reads it.
@@ -112,21 +109,23 @@ class AclServiceProvider extends ServiceProvider
 
         // ResolveAcl comes first: the permission check reads the team and roles it sets.
         Route::middlewareGroup('acl.ui', [
-            ...$config->array('acl.ui.middleware'),
+            ...Config::uiMiddleware(),
             ResolveAcl::class,
-            'permission:' . $config->string('acl.ui.permission'),
+            'permission:' . Config::uiPermission(),
         ]);
 
-        // @phpstan-ignore hypervel.untypedConfigRead (a domain or null, which leaves the routes on any domain)
-        Route::domain($config->get('acl.ui.domain'))
-            ->middleware('acl.ui')
-            ->prefix($config->string('acl.ui.path'))
-            ->name('acl.ui.')
-            ->group(__DIR__ . '/../routes/web.php');
+        // A null domain leaves the routes on any domain.
+        Route::group([
+            'domain' => Config::uiDomain(),
+            'middleware' => 'acl.ui',
+            'prefix' => Config::uiPath(),
+            'as' => 'acl.ui.',
+        ], __DIR__ . '/../routes/web.php');
     }
 
     /**
-     * Require the framework's teams feature.
+     * Require the framework's teams feature when workspaces are on, which hold an org role as the team key,
+     * and with a workspace model, that the framework's team model is that model.
      *
      * @throws LogicException
      */
@@ -134,36 +133,37 @@ class AclServiceProvider extends ServiceProvider
     {
         $config = $this->app->get('config');
 
+        if (! Workspaces::enabled()) {
+            return;
+        }
+
         if (! $config->boolean('permission.teams')) {
-            throw new LogicException('ipsocode/hypervel-acl needs permission.teams set to true.');
+            throw new LogicException('acl.workspace is on, which needs permission.teams set to true.');
+        }
+
+        if (Workspaces::model() !== null && $config->nullableString('permission.models.team', null) !== Workspaces::model()) {
+            throw new LogicException('acl.workspace is on with a workspace model, which needs permission.models.team set to ' . Workspaces::model() . '.');
         }
     }
 
     /**
-     * Add the global --team, --tenant and --workspace options, the way --env works.
+     * Add the global --tenant and --workspace options, the way --env works.
      */
     protected function registerConsoleOptions(): void
     {
         Event::listen(ArtisanStarting::class, static function (ArtisanStarting $event): void {
             $event->artisan->getDefinition()->addOption(new InputOption(
-                'team',
-                null,
-                InputOption::VALUE_REQUIRED,
-                'The permissions team to run the command as',
-            ));
-
-            $event->artisan->getDefinition()->addOption(new InputOption(
                 'workspace',
                 null,
                 InputOption::VALUE_REQUIRED,
-                'The workspace to run the command in',
+                'The workspace to run the command in, and as the permissions team; it implies its own tenant',
             ));
 
             $event->artisan->getDefinition()->addOption(new InputOption(
                 'tenant',
                 null,
                 InputOption::VALUE_REQUIRED,
-                'The tenant to run the command in; --team implies its own',
+                'The tenant to run the command in; --workspace implies its own',
             ));
         });
 
@@ -171,29 +171,28 @@ class AclServiceProvider extends ServiceProvider
         Event::listen(BeforeHandle::class, static function (BeforeHandle $event): void {
             $tenant = $event->input->hasParameterOption('--tenant') ? $event->input->getParameterOption('--tenant', null, true) : null;
 
-            if ($event->input->hasParameterOption('--team')) {
-                $team = $event->input->getParameterOption('--team', null, true);
+            if ($event->input->hasParameterOption('--workspace')) {
+                $workspace = $event->input->getParameterOption('--workspace', null, true);
 
-                setPermissionsTeamId($team);
+                Workspaces::enabled() && setPermissionsTeamId($workspace);
 
-                // The team's tenant is read without the tenant scope, the way ResolveAcl and AccessSync read it.
-                $teamTenant = Teams::tenantColumn() === null
+                // The workspace's tenant is read without the tenant scope, as the request resolver reads it.
+                $column = Teams::tenantColumn();
+                $workspaceTenant = $column === null || Workspaces::model() === null
                     ? null
-                    : Teams::query()->withoutGlobalScope(Teams::TENANT_SCOPE)->whereKey($team)->first()?->tenant();
+                    : Workspaces::query()->withoutGlobalScope(Teams::TENANT_SCOPE)->whereKey($workspace)->first()?->getAttribute($column);
 
-                if ($tenant !== null && $teamTenant !== null && (string) $tenant !== (string) $teamTenant) {
-                    throw new InvalidArgumentException("The team [{$team}] belongs to tenant [{$teamTenant}], not [{$tenant}].");
+                if ($tenant !== null && $workspaceTenant !== null && (string) $tenant !== (string) $workspaceTenant) {
+                    throw new InvalidArgumentException("The workspace [{$workspace}] belongs to tenant [{$workspaceTenant}], not [{$tenant}].");
                 }
 
-                $tenant ??= $teamTenant;
+                $tenant ??= $workspaceTenant;
+
+                Workspace::set($workspace);
             }
 
             if ($tenant !== null) {
                 Tenant::set($tenant);
-            }
-
-            if ($event->input->hasParameterOption('--workspace')) {
-                Workspace::set($event->input->getParameterOption('--workspace', null, true));
             }
         });
     }
@@ -207,17 +206,30 @@ class AclServiceProvider extends ServiceProvider
             $app->make(EnsureOrgRolesAreUnrelated::class)->handle($event);
         });
 
-        // A role change on a team marks its memberships and those of the teams that inherit it;
-        // their members are rebuilt on their next request. The events may fire inside a transaction.
-        foreach ([RoleAttachedEvent::class, RoleDetachedEvent::class] as $event) {
-            Event::listen($event, static function (RoleAttachedEvent|RoleDetachedEvent $event) use ($app): void {
-                $team = $event->model;
+        // A change to the permissions of a role changes the role of each team that holds it, or
+        // inherits it. The events may fire inside a transaction.
+        foreach ([PermissionAttachedEvent::class, PermissionDetachedEvent::class] as $event) {
+            Event::listen($event, static function (PermissionAttachedEvent|PermissionDetachedEvent $event) use ($app): void {
+                $role = $event->model;
 
-                if ($team instanceof Team) {
-                    DB::afterCommit(static fn () => $app->make(AccessSync::class)->markChanged($team));
+                if ($role instanceof RoleContract && ! Teams::isTeamRole($role)) {
+                    DB::afterCommit(static fn () => $app->make(TeamRoles::class)->refreshHolding($role));
                 }
             });
         }
+
+        // A deleted role is gone from the teams that held it, whose roles lose its permissions.
+        Config::roleModel()::deleting(static function (Model $role) use ($app): void {
+            if (Teams::isTeamRole($role)) {
+                return;
+            }
+
+            $teams = $app->make(TeamRoles::class)->holding($role);
+
+            if ($teams !== []) {
+                DB::afterCommit(static fn () => $app->make(TeamRoles::class)->refresh($teams));
+            }
+        });
     }
 
     /**

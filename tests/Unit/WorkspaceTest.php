@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Tests\Unit;
 
-use Hypervel\Testing\UnitTestCase;
+use Ipsocode\Acl\Tests\TestCase;
 use Ipsocode\Acl\Workspace;
 use RuntimeException;
 
 use function Hypervel\Coroutine\parallel;
 
-class WorkspaceTest extends UnitTestCase
+class WorkspaceTest extends TestCase
 {
     protected function tearDown(): void
     {

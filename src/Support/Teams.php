@@ -4,16 +4,28 @@ declare(strict_types=1);
 
 namespace Ipsocode\Acl\Support;
 
+use Hypervel\Container\Container;
 use Hypervel\Database\Eloquent\Builder;
 use Hypervel\Database\Eloquent\Model;
+use Ipsocode\Acl\Access\OrgRoles;
 use Ipsocode\Acl\Contracts\Team;
+use Ipsocode\Acl\Exceptions\UserAlreadyInTeam;
 use Ipsocode\Acl\Models\AclTeam;
 use Ipsocode\Acl\Tenant;
 use RuntimeException;
 
 class Teams
 {
-    public const ORGANIZATIONS_TABLE = 'acl_organizations';
+    public const TEAM_ROLE_TABLE = 'acl_team_role';
+
+    public const TEAM_ROLE_TEAM = 'team_id';
+
+    public const TEAM_ROLE_ROLE = 'role_id';
+
+    /**
+     * The start of the name of a team's role, which the package keeps and application code must not edit.
+     */
+    public const ROLE_PREFIX = 'acl-team:';
 
     /**
      * The name of the team each tenant has for the roles everyone in it holds.
@@ -24,12 +36,6 @@ class Teams
      * The name of the tenant scope, which `BelongsToTenant` registers and the unscoped queries remove.
      */
     public const TENANT_SCOPE = 'acl_tenant';
-
-    /**
-     * The precision membership timestamps are written at: a team's change and a member's sync
-     * are compared to the millisecond.
-     */
-    public const DATE_FORMAT = 'Y-m-d H:i:s.v';
 
     /**
      * Get the class of the team model: acl.models.team, else the package's.
@@ -45,27 +51,42 @@ class Teams
     }
 
     /**
+     * Get the name of a team's role: the prefix and the team's key, never its display name.
+     *
+     * @param Model&Team $team
+     */
+    public static function roleName(Team $team): string
+    {
+        return self::ROLE_PREFIX . $team->getKey();
+    }
+
+    /**
+     * Determine whether a role is a team's role, which the package keeps.
+     */
+    public static function isTeamRole(Model $role): bool
+    {
+        return str_starts_with((string) $role->getAttribute('name'), self::ROLE_PREFIX);
+    }
+
+    /**
+     * Keep the roles that are not a team's: those application code assigns and edits.
+     *
+     * @template TModel of Model
+     *
+     * @param Builder<TModel> $query
+     * @return Builder<TModel>
+     */
+    public static function withoutTeamRoles(Builder $query): Builder
+    {
+        return $query->where('name', 'not like', self::ROLE_PREFIX . '%');
+    }
+
+    /**
      * Determine whether the package's team model is in use, so the package creates the team table.
      */
     public static function usesPackageModel(): bool
     {
         return static::model() === AclTeam::class;
-    }
-
-    /**
-     * Get the org role table's team column: permission.column_names.team_foreign_key.
-     */
-    public static function teamPivotKey(): string
-    {
-        return Config::teamPivotKey();
-    }
-
-    /**
-     * Get the org role table's user column: acl.column_names.user_pivot_key, else user_id.
-     */
-    public static function userPivotKey(): string
-    {
-        return Config::userPivotKey();
     }
 
     /**
@@ -84,6 +105,29 @@ class Teams
         throw_if($column === null || $column === '', 'Error: tenant_foreign_key on config/acl.php not loaded. Run [php artisan config:clear] and try again.');
 
         return $column;
+    }
+
+    /**
+     * Get the tenants in which a user holds org roles: one query on the user's assignments, across partitions.
+     *
+     * @return list<int|string>
+     */
+    public static function tenantsOf(Model $user): array
+    {
+        return Container::getInstance()->make(OrgRoles::class)->tenantsOf($user);
+    }
+
+    /**
+     * Move every org role held in one workspace of the current tenant to another, and return how many
+     * moved. A user who already holds the team in the target keeps that one.
+     *
+     * @throws UserAlreadyInTeam when a moved user holds another org role that references the target
+     */
+    public static function moveWorkspace(int|string $from, int|string $to): int
+    {
+        $column = static::tenantColumn();
+
+        return Container::getInstance()->make(OrgRoles::class)->moveWorkspace($column === null ? null : Tenant::required(), $from, $to);
     }
 
     /**

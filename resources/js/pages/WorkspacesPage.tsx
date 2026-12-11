@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 
 import { useCollection } from '../hooks';
 import type { Errors, Workspace } from '../types';
@@ -14,10 +14,25 @@ export default function WorkspacesPage() {
 }
 
 function Reach() {
-    const reach = useCollection<number | string>('reach');
+    const { api } = useAcl();
+    const [reach, setReach] = useState<{ items: Array<number | string> | null }>({ items: null });
+
+    useEffect(() => {
+        let current = true;
+
+        void api.get<{ data: { workspaces: Array<{ id: number | string }> } }>('reach').then((response) => {
+            if (current) {
+                setReach({ items: response.data.workspaces.map((workspace) => workspace.id) });
+            }
+        });
+
+        return () => {
+            current = false;
+        };
+    }, [api]);
 
     return (
-        <Card title="Reach of the workspace this session acts in">
+        <Card title="Workspaces your org roles cover">
             {reach.items === null ? null : reach.items.length === 0 ? (
                 <Empty>No workspaces.</Empty>
             ) : (
@@ -118,9 +133,11 @@ function Tree() {
                                     <Button variant="secondary" onClick={() => open(workspace)}>
                                         Edit
                                     </Button>
-                                    <Button variant="danger" onClick={() => destroy(workspace)}>
-                                        Delete
-                                    </Button>
+                                    {workspace.parent_id !== null && (
+                                        <Button variant="danger" onClick={() => destroy(workspace)}>
+                                            Delete
+                                        </Button>
+                                    )}
                                 </span>
                             </li>
                         ))}
@@ -138,18 +155,21 @@ function Tree() {
                         <Field label="Kind" name="kind" errors={errors}>
                             <Input value={kind} onChange={(event) => setKind(event.target.value)} />
                         </Field>
-                        <Field label="Beneath" name={column} errors={errors}>
-                            <Select value={parent} onChange={(event) => setParent(event.target.value)}>
-                                <option value="">No workspace</option>
-                                {items
-                                    .filter((other) => editing === 'new' || other.id !== editing.id)
-                                    .map((other) => (
-                                        <option key={other.id} value={String(other.id)}>
-                                            {other.name}
-                                        </option>
-                                    ))}
-                            </Select>
-                        </Field>
+                        {/* The root has nothing above it: it is the home of every org role, and cannot be moved. */}
+                        {(editing === 'new' || editing.parent_id !== null) && (
+                            <Field label="Beneath" name={column} errors={errors}>
+                                <Select value={parent} onChange={(event) => setParent(event.target.value)}>
+                                    <option value="">No workspace</option>
+                                    {items
+                                        .filter((other) => editing === 'new' || other.id !== editing.id)
+                                        .map((other) => (
+                                            <option key={other.id} value={String(other.id)}>
+                                                {other.name}
+                                            </option>
+                                        ))}
+                                </Select>
+                            </Field>
+                        )}
                         <div className="flex gap-2">
                             <Button type="submit">Save</Button>
                             <Button variant="secondary" onClick={() => setEditing(null)}>
