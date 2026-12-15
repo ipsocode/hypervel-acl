@@ -10,7 +10,6 @@ use Hypervel\Database\Eloquent\Model;
 use Hypervel\Database\Query\Builder as QueryBuilder;
 use Hypervel\Http\Request;
 use Hypervel\Permission\Guard;
-use Hypervel\Permission\PermissionRegistrar;
 use Hypervel\Routing\Controller;
 use Hypervel\Support\Facades\DB;
 use Hypervel\Validation\ValidationException;
@@ -29,7 +28,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 class TeamController extends Controller
 {
-    public function __construct(protected PermissionRegistrar $registrar, protected Reach $reach)
+    public function __construct(protected Reach $reach)
     {
     }
 
